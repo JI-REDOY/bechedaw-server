@@ -1,10 +1,23 @@
-import 'dotenv/config';
 import http from 'node:http';
-import app from './app.js';
+import { env } from './config/env.js';
+import { connectDatabase } from './config/db.js';
+import { initAuth } from './modules/auth/auth.js';
+import { createApp } from './app.js';
 
-const PORT = Number(process.env.PORT || 5000);
-const server = http.createServer(app);
+async function bootstrap() {
+  const { db, client } = await connectDatabase();
+  console.log(`Connected to MongoDB database: ${env.MONGODB_DB_NAME}`);
 
-server.listen(PORT, () => {
-  console.log(`Bechedaw.com API running on http://localhost:${PORT}`);
+  initAuth(db, client);
+  const app = createApp();
+  const server = http.createServer(app);
+
+  server.listen(env.PORT, () => {
+    console.log(`Bechedaw.com API running on http://localhost:${env.PORT}`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to start Bechedaw.com server:', err);
+  process.exit(1);
 });
