@@ -5,6 +5,16 @@ import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
+import { userRoutes } from './modules/users/user.routes.js';
+import { categoryRoutes } from './modules/categories/category.routes.js';
+import { listingRoutes } from './modules/listings/listing.routes.js';
+import { sellerApplicationRoutes } from './modules/sellerApplications/sellerApplication.routes.js';
+import { orderRoutes } from './modules/orders/order.routes.js';
+import { paymentRoutes } from './modules/payments/payment.routes.js';
+import { reviewRoutes } from './modules/reviews/review.routes.js';
+import { analyticsRoutes } from './modules/analytics/analytics.routes.js';
+import { notificationRoutes } from './modules/notifications/notification.routes.js';
+import { uploadRoutes } from './modules/upload/upload.routes.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 
 export function createApp(): Application {
@@ -59,6 +69,18 @@ export function createApp(): Application {
       timestamp: new Date().toISOString(),
     });
   });
+
+  // Core Marketplace API Routes
+  app.use('/api/users', userRoutes);
+  app.use('/api/categories', categoryRoutes);
+  app.use('/api/listings', listingRoutes);
+  app.use('/api/seller-applications', sellerApplicationRoutes);
+  app.use('/api/orders', orderRoutes);
+  app.use('/api/payments', paymentRoutes);
+  app.use('/api/reviews', reviewRoutes);
+  app.use('/api/analytics', analyticsRoutes);
+  app.use('/api/notifications', notificationRoutes);
+  app.use('/api/upload', uploadRoutes);
 
   // 404 & Global Error Handler
   app.use(notFoundHandler);
