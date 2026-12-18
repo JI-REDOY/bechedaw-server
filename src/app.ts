@@ -15,6 +15,8 @@ import { reviewRoutes } from './modules/reviews/review.routes.js';
 import { analyticsRoutes } from './modules/analytics/analytics.routes.js';
 import { notificationRoutes } from './modules/notifications/notification.routes.js';
 import { uploadRoutes } from './modules/upload/upload.routes.js';
+import { aiRoutes } from './modules/ai/ai.routes.js';
+import { chatRoutes } from './modules/chat/chat.routes.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 
 export function createApp(): Application {
@@ -81,6 +83,8 @@ export function createApp(): Application {
   app.use('/api/analytics', analyticsRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/upload', uploadRoutes);
+  app.use('/api/ai', aiRoutes);
+  app.use('/api/chat', chatRoutes);
 
   // 404 & Global Error Handler
   app.use(notFoundHandler);

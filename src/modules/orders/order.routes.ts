@@ -13,6 +13,7 @@ import { ListingModel } from '../listings/listing.model.js';
 import { PaymentModel } from '../payments/payment.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { createNotification } from '../notifications/notification.service.js';
+import { streamOrderReceiptPdf } from './receipt.service.js';
 import { AppError } from '../../utils/appError.js';
 
 const router = Router();
@@ -197,6 +198,58 @@ router.get(
 );
 
 // Order details (strict ownership check: buyer, seller, or admin only)
+router.get(
+  '/:id/receipt',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid order ID.');
+    }
+
+    const order = await OrderModel.findById(id)
+      .populate('buyerId', 'name email')
+      .populate('sellerId', 'name businessName email');
+
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    const buyer = order.buyerId as unknown as { _id: mongoose.Types.ObjectId; name: string; email: string };
+    const seller = order.sellerId as unknown as {
+      _id: mongoose.Types.ObjectId;
+      name: string;
+      businessName?: string;
+      email: string;
+    };
+    const uid = req.user!._id.toString();
+
+    if (uid !== buyer._id.toString() && uid !== seller._id.toString() && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Forbidden: Cannot download another user’s receipt.');
+    }
+    if (order.paymentStatus !== 'paid') {
+      throw new AppError(400, 'Receipts are only available for paid orders.');
+    }
+
+    const payment = await PaymentModel.findOne({ orderId: order._id, status: 'paid' }).sort({
+      createdAt: -1,
+    });
+
+    streamOrderReceiptPdf(res, {
+      orderId: order._id.toString(),
+      transactionId: payment?.transactionId || `ORDER-${order._id.toString().slice(-8)}`,
+      method: payment?.method || 'online',
+      paidAt: payment?.createdAt || order.updatedAt,
+      buyerName: buyer.name,
+      buyerEmail: buyer.email,
+      sellerName: seller.businessName || seller.name,
+      sellerEmail: seller.email,
+      shippingAddress: order.shippingAddress,
+      itemTitle: order.listingSnapshot.title,
+      itemCondition: order.listingSnapshot.condition,
+      amount: order.amount,
+    });
+  }),
+);
+
 router.get(
   '/:id',
   requireAuth,

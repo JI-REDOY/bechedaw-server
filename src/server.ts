@@ -2,6 +2,7 @@ import http from 'node:http';
 import { env } from './config/env.js';
 import { connectDatabase } from './config/db.js';
 import { initAuth } from './modules/auth/auth.js';
+import { initChatSocket } from './modules/chat/chat.socket.js';
 import { createApp } from './app.js';
 
 async function bootstrap() {
@@ -11,9 +12,10 @@ async function bootstrap() {
   initAuth(db, client);
   const app = createApp();
   const server = http.createServer(app);
+  initChatSocket(server);
 
   server.listen(env.PORT, () => {
-    console.log(`Bechedaw.com API running on http://localhost:${env.PORT}`);
+    console.log(`Bechedaw.com API & Realtime Socket running on http://localhost:${env.PORT}`);
   });
 }
 
