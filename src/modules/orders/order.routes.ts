@@ -1,0 +1,429 @@
+import { Request, Response, Router } from 'express';
+import { z } from 'zod';
+import mongoose from 'mongoose';
+import {
+  requireApprovedSeller,
+  requireAuth,
+  requireRole,
+} from '../../middlewares/auth.middleware.js';
+import { validateRequest } from '../../middlewares/validate.middleware.js';
+import { asyncHandler } from '../../utils/asyncHandler.js';
+import { OrderModel } from './order.model.js';
+import { ListingModel } from '../listings/listing.model.js';
+import { PaymentModel } from '../payments/payment.model.js';
+import { ReviewModel } from '../reviews/review.model.js';
+import { createNotification } from '../notifications/notification.service.js';
+import { AppError } from '../../utils/appError.js';
+
+const router = Router();
+
+const createOrderSchema = z.object({
+  listingId: z.string().refine((v) => mongoose.Types.ObjectId.isValid(v), 'Valid listingId required'),
+  shippingAddress: z.object({
+    fullName: z.string().min(2, 'Full name is required').max(100),
+    phone: z.string().min(6, 'Phone number is required').max(30),
+    street: z.string().min(4, 'Street address is required').max(200),
+    area: z.string().max(100).optional().default(''),
+    city: z.string().min(2, 'City is required').max(80),
+    notes: z.string().max(300).optional().default(''),
+  }),
+});
+
+// Create order (always calculates amount strictly from DB listing price)
+router.post(
+  '/',
+  requireAuth,
+  validateRequest(createOrderSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const buyer = req.user!;
+    const listing = await ListingModel.findById(req.body.listingId);
+    if (!listing) throw new AppError(404, 'Listing not found.');
+
+    if (!['approved', 'active'].includes(listing.status)) {
+      throw new AppError(400, 'This listing is no longer available for purchase.');
+    }
+
+    if (listing.sellerId.toString() === buyer._id.toString()) {
+      throw new AppError(400, 'You cannot purchase your own listing.');
+    }
+
+    // Prevent ordering an item that already has a paid order
+    const alreadySoldOrder = await OrderModel.findOne({
+      listingId: listing._id,
+      paymentStatus: 'paid',
+      status: { $nin: ['cancelled', 'refunded'] },
+    });
+    if (alreadySoldOrder) {
+      throw new AppError(409, 'This item has already been purchased.');
+    }
+
+    // Reuse existing unpaid pending order by same buyer for same listing to avoid duplicate clutter
+    const existingPending = await OrderModel.findOne({
+      buyerId: buyer._id,
+      listingId: listing._id,
+      status: 'pending',
+      paymentStatus: 'unpaid',
+    });
+
+    if (existingPending) {
+      existingPending.amount = listing.price; // Always sync with DB price
+      existingPending.shippingAddress = req.body.shippingAddress;
+      await existingPending.save();
+      return res.status(200).json({
+        success: true,
+        message: 'Existing pending order updated.',
+        data: existingPending,
+      });
+    }
+
+    const order = await OrderModel.create({
+      buyerId: buyer._id,
+      sellerId: listing.sellerId,
+      listingId: listing._id,
+      listingSnapshot: {
+        title: listing.title,
+        image: listing.images[0] || '',
+        price: listing.price,
+        condition: listing.condition,
+      },
+      amount: listing.price, // Strictly DB-derived — never trust frontend price
+      status: 'pending',
+      paymentStatus: 'unpaid',
+      shippingAddress: req.body.shippingAddress,
+      timeline: [{ status: 'pending', note: 'Order created by buyer', at: new Date() }],
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Order placed! Proceed to secure payment.',
+      data: order,
+    });
+  }),
+);
+
+// Buyer (or Seller-as-Buyer) purchases
+router.get(
+  '/my-purchases',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const orders = await OrderModel.find({ buyerId: req.user!._id })
+      .populate('sellerId', 'name businessName email phone profileImage')
+      .populate('listingId', 'title images price condition status')
+      .sort({ createdAt: -1 });
+
+    // Attach hasReviewed flag cleanly
+    const orderIds = orders.map((o) => o._id);
+    const reviewed = await ReviewModel.find({ orderId: { $in: orderIds } }).select('orderId');
+    const reviewedSet = new Set(reviewed.map((r) => r.orderId.toString()));
+
+    const enriched = orders.map((o) => ({
+      ...o.toObject(),
+      hasReviewed: reviewedSet.has(o._id.toString()),
+    }));
+
+    res.json({ success: true, data: enriched });
+  }),
+);
+
+// Seller sales view
+router.get(
+  '/my-sales',
+  requireAuth,
+  requireApprovedSeller,
+  asyncHandler(async (req: Request, res: Response) => {
+    const orders = await OrderModel.find({ sellerId: req.user!._id })
+      .populate('buyerId', 'name email phone profileImage address')
+      .populate('listingId', 'title images price condition status')
+      .sort({ createdAt: -1 });
+
+    res.json({ success: true, data: orders });
+  }),
+);
+
+// Admin: view all orders with search & filters
+router.get(
+  '/admin/all',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { search, status, paymentStatus, fromDate, toDate, page = '1', limit = '20' } = req.query;
+    const filter: Record<string, unknown> = {};
+
+    if (status && typeof status === 'string') filter.status = status;
+    if (paymentStatus && typeof paymentStatus === 'string') filter.paymentStatus = paymentStatus;
+
+    if (fromDate || toDate) {
+      const dateQuery: Record<string, Date> = {};
+      if (fromDate && typeof fromDate === 'string') dateQuery.$gte = new Date(fromDate);
+      if (toDate && typeof toDate === 'string') dateQuery.$lte = new Date(toDate);
+      filter.createdAt = dateQuery;
+    }
+
+    if (search && typeof search === 'string' && search.trim()) {
+      const trimmed = search.trim();
+      if (mongoose.Types.ObjectId.isValid(trimmed)) {
+        filter._id = new mongoose.Types.ObjectId(trimmed);
+      } else {
+        const rx = new RegExp(trimmed, 'i');
+        filter.$or = [
+          { 'listingSnapshot.title': rx },
+          { 'shippingAddress.fullName': rx },
+          { 'shippingAddress.city': rx },
+        ];
+      }
+    }
+
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(50, Math.max(1, Number(limit) || 20));
+    const skip = (pageNum - 1) * limitNum;
+
+    const [orders, total] = await Promise.all([
+      OrderModel.find(filter)
+        .populate('buyerId', 'name email profileImage')
+        .populate('sellerId', 'name email businessName')
+        .populate('listingId', 'title images price')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNum),
+      OrderModel.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      data: orders,
+      meta: { total, page: pageNum, limit: limitNum, totalPages: Math.ceil(total / limitNum) },
+    });
+  }),
+);
+
+// Order details (strict ownership check: buyer, seller, or admin only)
+router.get(
+  '/:id',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid order ID.');
+    }
+
+    const order = await OrderModel.findById(id)
+      .populate('buyerId', 'name email phone profileImage address')
+      .populate('sellerId', 'name email phone businessName profileImage address')
+      .populate('listingId', 'title images price condition location status');
+
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    const buyerId = (order.buyerId as unknown as { _id: mongoose.Types.ObjectId })._id.toString();
+    const sellerId = (order.sellerId as unknown as { _id: mongoose.Types.ObjectId })._id.toString();
+    const uid = req.user!._id.toString();
+
+    if (uid !== buyerId && uid !== sellerId && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Forbidden: You do not have access to this order.');
+    }
+
+    const [payment, review] = await Promise.all([
+      PaymentModel.findOne({ orderId: order._id }).sort({ createdAt: -1 }),
+      ReviewModel.findOne({ orderId: order._id }),
+    ]);
+
+    res.json({
+      success: true,
+      data: { order, payment, review },
+    });
+  }),
+);
+
+// Seller marks paid order as shipped
+router.patch(
+  '/:id/ship',
+  requireAuth,
+  requireApprovedSeller,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    if (order.sellerId.toString() !== req.user!._id.toString() && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Only the seller can mark this order as shipped.');
+    }
+    if (order.paymentStatus !== 'paid' || order.status !== 'confirmed') {
+      throw new AppError(400, 'Only paid & confirmed orders can be marked as shipped.');
+    }
+
+    order.status = 'shipped';
+    order.timeline.push({
+      status: 'shipped',
+      note: req.body.note || 'Item dispatched by seller.',
+      at: new Date(),
+    });
+    await order.save();
+
+    await createNotification({
+      userId: order.buyerId,
+      type: 'order_status',
+      title: 'Your Order Has Shipped!',
+      message: `Your order for "${order.listingSnapshot.title}" has been shipped by the seller.`,
+      link: `/dashboard/user/orders/${order._id}`,
+      sendEmail: true,
+    });
+
+    res.json({ success: true, message: 'Order marked as shipped.', data: order });
+  }),
+);
+
+// Buyer (or Seller/Admin) marks shipped order as delivered
+router.patch(
+  '/:id/deliver',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    const uid = req.user!._id.toString();
+    const isBuyer = order.buyerId.toString() === uid;
+    const isSeller = order.sellerId.toString() === uid;
+    const isAdmin = req.user!.role === 'admin';
+
+    if (!isBuyer && !isSeller && !isAdmin) {
+      throw new AppError(403, 'Not authorized to update delivery status.');
+    }
+    if (order.paymentStatus !== 'paid') {
+      throw new AppError(400, 'Unpaid orders cannot be marked as delivered.');
+    }
+    if (!['shipped', 'confirmed'].includes(order.status)) {
+      throw new AppError(400, `Cannot mark order as delivered from status "${order.status}".`);
+    }
+
+    order.status = 'delivered';
+    order.timeline.push({
+      status: 'delivered',
+      note: isBuyer ? 'Confirmed delivered by buyer.' : 'Marked delivered by seller/admin.',
+      at: new Date(),
+    });
+    await order.save();
+
+    await Promise.all([
+      createNotification({
+        userId: order.sellerId,
+        type: 'order_status',
+        title: 'Order Delivered!',
+        message: `Order for "${order.listingSnapshot.title}" has been marked as delivered.`,
+        link: '/dashboard/seller/sales',
+      }),
+      createNotification({
+        userId: order.buyerId,
+        type: 'order_status',
+        title: 'Order Delivered — Leave a Review',
+        message: `Your order "${order.listingSnapshot.title}" is complete. Share your feedback with a seller review!`,
+        link: `/dashboard/user/orders/${order._id}`,
+      }),
+    ]);
+
+    res.json({ success: true, message: 'Order marked as delivered.', data: order });
+  }),
+);
+
+// Buyer cancels unpaid order
+router.patch(
+  '/:id/cancel',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    if (order.buyerId.toString() !== req.user!._id.toString() && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Not authorized to cancel this order.');
+    }
+    if (order.paymentStatus === 'paid' || order.status !== 'pending') {
+      throw new AppError(400, 'Only unpaid pending orders can be cancelled directly.');
+    }
+
+    order.status = 'cancelled';
+    order.timeline.push({
+      status: 'cancelled',
+      note: req.body.reason || 'Cancelled by buyer before payment.',
+      at: new Date(),
+    });
+    await order.save();
+
+    res.json({ success: true, message: 'Order cancelled.', data: order });
+  }),
+);
+
+// Buyer requests refund for paid order
+router.post(
+  '/:id/refund-request',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    if (order.buyerId.toString() !== req.user!._id.toString()) {
+      throw new AppError(403, 'Only the buyer can request a refund.');
+    }
+    if (order.paymentStatus !== 'paid' || ['refunded', 'cancelled'].includes(order.status)) {
+      throw new AppError(400, 'This order is not eligible for a refund request.');
+    }
+
+    order.refundRequested = true;
+    order.refundReason = req.body.reason || 'Buyer requested refund.';
+    order.timeline.push({
+      status: 'refund_requested',
+      note: order.refundReason,
+      at: new Date(),
+    });
+    await order.save();
+
+    res.json({ success: true, message: 'Refund request submitted for admin review.', data: order });
+  }),
+);
+
+// Admin processes refund
+router.patch(
+  '/admin/:id/refund',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    if (order.paymentStatus !== 'paid') {
+      throw new AppError(400, 'Only paid orders can be refunded.');
+    }
+
+    order.status = 'refunded';
+    order.paymentStatus = 'refunded';
+    order.refundRequested = false;
+    order.refundReason = req.body.reason || order.refundReason || 'Refund processed by admin.';
+    order.timeline.push({
+      status: 'refunded',
+      note: order.refundReason,
+      at: new Date(),
+    });
+    await order.save();
+
+    await PaymentModel.updateMany({ orderId: order._id, status: 'paid' }, { $set: { status: 'refunded' } });
+    await ListingModel.updateOne({ _id: order.listingId, status: 'sold' }, { $set: { status: 'approved' } });
+
+    await Promise.all([
+      createNotification({
+        userId: order.buyerId,
+        type: 'order_status',
+        title: 'Refund Processed',
+        message: `Your refund of ৳${order.amount.toLocaleString()} for "${order.listingSnapshot.title}" has been approved.`,
+        link: `/dashboard/user/orders/${order._id}`,
+        sendEmail: true,
+      }),
+      createNotification({
+        userId: order.sellerId,
+        type: 'order_status',
+        title: 'Order Refunded by Admin',
+        message: `Order for "${order.listingSnapshot.title}" has been refunded by an administrator.`,
+        link: '/dashboard/seller/sales',
+      }),
+    ]);
+
+    res.json({ success: true, message: 'Order refunded successfully.', data: order });
+  }),
+);
+
+export const orderRoutes = router;
