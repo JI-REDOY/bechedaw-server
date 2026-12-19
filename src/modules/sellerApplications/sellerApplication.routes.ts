@@ -7,6 +7,7 @@ import { SellerApplicationModel } from './sellerApplication.model.js';
 import { UserModel } from '../users/user.model.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { AppError } from '../../utils/appError.js';
+import { proxyDocumentResponse } from '../../config/cloudinary.js';
 
 const router = Router();
 
@@ -109,6 +110,24 @@ router.get(
       .sort({ createdAt: -1 });
 
     res.json({ success: true, data: apps });
+  }),
+);
+
+// Admin: securely stream a seller application document (supports PDF & images)
+router.get(
+  '/admin/:id/document',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const appDoc = await SellerApplicationModel.findById(req.params.id);
+    if (!appDoc || !appDoc.nidOrDocument || !appDoc.nidOrDocument.startsWith('http')) {
+      throw new AppError(404, 'Application document not found.');
+    }
+    try {
+      await proxyDocumentResponse(res, appDoc.nidOrDocument, `seller-doc-${appDoc._id.toString().slice(-6)}`);
+    } catch {
+      throw new AppError(502, 'Could not load application document from storage.');
+    }
   }),
 );
 

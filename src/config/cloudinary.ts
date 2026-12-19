@@ -34,4 +34,65 @@ export async function uploadBufferToCloudinary(
   });
 }
 
+export function getSignedCloudinaryUrl(url: string): string {
+  if (!isCloudinaryConfigured || !url.includes('res.cloudinary.com/')) {
+    return url;
+  }
+
+  // Matches: https://res.cloudinary.com/<cloud>/<resourceType>/upload/(v<digits>/)?<rest>
+  const match = url.match(
+    /res\.cloudinary\.com\/[^/]+\/(image|raw|video)\/upload\/(?:v\d+\/)?(.+)$/,
+  );
+  if (!match) return url;
+
+  const resourceType = match[1] as 'image' | 'raw' | 'video';
+  const rest = decodeURIComponent(match[2].split('?')[0]);
+
+  if (resourceType === 'raw') {
+    return cloudinary.utils.private_download_url(rest, '', {
+      resource_type: 'raw',
+      type: 'upload',
+    });
+  }
+
+  const lastDot = rest.lastIndexOf('.');
+  if (lastDot === -1) return url;
+  const publicId = rest.slice(0, lastDot);
+  const format = rest.slice(lastDot + 1).toLowerCase();
+
+  return cloudinary.utils.private_download_url(publicId, format, {
+    resource_type: resourceType,
+    type: 'upload',
+  });
+}
+
+export async function proxyDocumentResponse(
+  res: import('express').Response,
+  rawUrl: string,
+  fallbackName = 'nid-document',
+) {
+  const signedUrl = getSignedCloudinaryUrl(rawUrl);
+  const upstream = await fetch(signedUrl);
+
+  if (!upstream.ok) {
+    throw new Error(`Document fetch failed (${upstream.status})`);
+  }
+
+  const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+  const isPdf = contentType.includes('pdf') || rawUrl.toLowerCase().includes('.pdf');
+  const ext = isPdf
+    ? 'pdf'
+    : contentType.includes('png')
+      ? 'png'
+      : contentType.includes('webp')
+        ? 'webp'
+        : 'jpg';
+
+  const arrayBuffer = await upstream.arrayBuffer();
+  res.setHeader('Content-Type', isPdf ? 'application/pdf' : contentType);
+  res.setHeader('Content-Disposition', `inline; filename="${fallbackName}.${ext}"`);
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.send(Buffer.from(arrayBuffer));
+}
+
 export { cloudinary };

@@ -9,6 +9,7 @@ import { ListingModel } from '../listings/listing.model.js';
 import { OrderModel } from '../orders/order.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { AppError } from '../../utils/appError.js';
+import { proxyDocumentResponse } from '../../config/cloudinary.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { getSocketIO } from '../chat/chat.socket.js';
 
@@ -243,6 +244,24 @@ router.get(
       .limit(100);
 
     res.json({ success: true, data: records });
+  }),
+);
+
+// Admin: securely stream a user's NID document (fixes Cloudinary PDF 401 ACL failure)
+router.get(
+  '/admin/:id/nid-document',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.params.id).select('+nidDocumentUrl name');
+    if (!user || !user.nidDocumentUrl) {
+      throw new AppError(404, 'NID document not found.');
+    }
+    try {
+      await proxyDocumentResponse(res, user.nidDocumentUrl, `nid-${user._id.toString().slice(-6)}`);
+    } catch {
+      throw new AppError(502, 'Could not load NID document from storage.');
+    }
   }),
 );
 
