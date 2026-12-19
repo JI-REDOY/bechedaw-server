@@ -17,6 +17,7 @@ import { notificationRoutes } from './modules/notifications/notification.routes.
 import { uploadRoutes } from './modules/upload/upload.routes.js';
 import { aiRoutes } from './modules/ai/ai.routes.js';
 import { chatRoutes } from './modules/chat/chat.routes.js';
+import { supportRoutes } from './modules/support/support.routes.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 
 export function createApp(): Application {
@@ -85,6 +86,7 @@ export function createApp(): Application {
   app.use('/api/upload', uploadRoutes);
   app.use('/api/ai', aiRoutes);
   app.use('/api/chat', chatRoutes);
+  app.use('/api/support', supportRoutes);
 
   // 404 & Global Error Handler
   app.use(notFoundHandler);
