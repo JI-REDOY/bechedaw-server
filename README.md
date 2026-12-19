@@ -28,13 +28,14 @@ src/
     ├── ai/                 # Challenge 1 Bechedaw Assistant (Google Gemini grounded in live DB listings)
     ├── chat/               # Socket.io real-time buyer-seller messaging
     ├── notifications/      # In-app + Nodemailer email notifications
-    └── upload/             # Multer + Cloudinary image/NID uploads
+    ├── support/            # Real-time Contact Support tickets, replies, track-ticket & newsletter subscribers
+    └── upload/             # Multer + Cloudinary uploads (with signed admin-only PDF/image NID proxy)
 ```
 
 ---
 
 ## MongoDB Collections
-`users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `sellerApplications`, `conversations`, `messages`, `notifications` (+ BetterAuth `session`, `account`, `jwks`, `verification`).
+`users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `sellerApplications`, `contactMessages`, `newsletterSubscribers`, `conversations`, `messages`, `notifications` (+ BetterAuth `session`, `account`, `jwks`, `verification`).
 
 ---
 
