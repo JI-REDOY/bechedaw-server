@@ -128,7 +128,156 @@ async function validatePayableOrder(orderId: string, buyerId: string) {
   return order;
 }
 
-// ================= STRIPE CHECKOUT =================
+// ================= STRIPE EMBEDDED PAYMENT INTENT (IN-APP UI) =================
+
+router.post(
+  '/stripe/create-payment-intent',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!stripe) {
+      throw new AppError(503, 'Stripe is not configured on the server.');
+    }
+
+    const order = await validatePayableOrder(String(req.body.orderId), req.user!._id.toString());
+    const transactionId = generateTransactionId('STR');
+    const customerName = order.shippingAddress.fullName || req.user!.name || 'Customer';
+    const customerEmail = req.user!.email;
+
+    const paymentIntent = await stripe.paymentIntents.create({
+      amount: Math.round(order.amount * 100), // Strictly DB-derived amount
+      currency: 'bdt',
+      payment_method_types: ['card'],
+      receipt_email: customerEmail,
+      description: `${order.listingSnapshot.title.slice(0, 120)} — Order #${order._id.toString().slice(-8).toUpperCase()}`,
+      metadata: {
+        orderId: order._id.toString(),
+        transactionId,
+        buyerId: req.user!._id.toString(),
+        itemTitle: order.listingSnapshot.title.slice(0, 120),
+      },
+    });
+
+    await PaymentModel.create({
+      orderId: order._id,
+      transactionId,
+      amount: order.amount,
+      method: 'stripe',
+      status: 'pending',
+      gatewayResponse: { stripePaymentIntentId: paymentIntent.id },
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        clientSecret: paymentIntent.client_secret,
+        paymentIntentId: paymentIntent.id,
+        transactionId,
+        amount: order.amount,
+        customerName,
+        customerEmail,
+      },
+    });
+  }),
+);
+
+router.post(
+  '/stripe/confirm-intent',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!stripe) {
+      throw new AppError(503, 'Stripe is not configured on the server.');
+    }
+
+    const orderId = String(req.body.orderId || '');
+    const paymentIntentId = String(req.body.paymentIntentId || '');
+    if (!orderId || !paymentIntentId) {
+      throw new AppError(400, 'orderId and paymentIntentId are required.');
+    }
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      throw new AppError(400, 'Invalid orderId.');
+    }
+
+    const orderDoc = await OrderModel.findById(orderId);
+    if (!orderDoc) throw new AppError(404, 'Order not found.');
+    if (
+      orderDoc.buyerId.toString() !== req.user!._id.toString() &&
+      req.user!.role !== 'admin'
+    ) {
+      throw new AppError(403, 'Forbidden: Cannot verify another user’s payment.');
+    }
+    if (orderDoc.status === 'cancelled' || orderDoc.status === 'refunded') {
+      throw new AppError(400, 'Cannot finalize payment for a cancelled or refunded order.');
+    }
+
+    // Retrieve & verify directly from Stripe API server-side
+    const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {
+      expand: ['latest_charge'],
+    });
+
+    if (intent.status !== 'succeeded') {
+      throw new AppError(400, `Payment not completed. Stripe status: ${intent.status}`);
+    }
+    if (intent.metadata?.orderId !== orderDoc._id.toString()) {
+      throw new AppError(400, 'PaymentIntent does not match this order.');
+    }
+    if (
+      intent.metadata?.buyerId &&
+      intent.metadata.buyerId !== req.user!._id.toString() &&
+      req.user!.role !== 'admin'
+    ) {
+      throw new AppError(403, 'Forbidden: PaymentIntent belongs to a different user.');
+    }
+    if (intent.currency.toLowerCase() !== 'bdt') {
+      throw new AppError(400, `Unexpected payment currency: ${intent.currency}`);
+    }
+    const expectedAmountMinor = Math.round(orderDoc.amount * 100);
+    if ((intent.amount_received || intent.amount) < expectedAmountMinor) {
+      throw new AppError(400, 'Verified payment amount is less than the order total.');
+    }
+
+    // Reuse the pending Payment record's transactionId if created during create-payment-intent
+    const existingPending = await PaymentModel.findOne({
+      orderId: orderDoc._id,
+      'gatewayResponse.stripePaymentIntentId': intent.id,
+    });
+    const transactionId =
+      existingPending?.transactionId ||
+      intent.metadata?.transactionId ||
+      `BCHD-STR-${intent.id.slice(-10).toUpperCase()}`;
+
+    const latestCharge =
+      intent.latest_charge && typeof intent.latest_charge === 'object'
+        ? intent.latest_charge
+        : null;
+
+    const result = await finalizeVerifiedPayment({
+      orderId: orderDoc._id,
+      transactionId,
+      method: 'stripe',
+      amount: orderDoc.amount,
+      gatewayResponse: {
+        stripePaymentIntentId: intent.id,
+        status: intent.status,
+        currency: intent.currency,
+        amountReceived: intent.amount_received,
+        billingDetails: latestCharge?.billing_details || undefined,
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: result.alreadyProcessed
+        ? 'Payment was already verified.'
+        : 'Stripe payment verified and order confirmed!',
+      data: {
+        ...result,
+        transactionId: result.payment?.transactionId || transactionId,
+      },
+    });
+  }),
+);
+
+// ================= STRIPE CHECKOUT (LEGACY REDIRECT FALLBACK) =================
 
 router.post(
   '/stripe/create-session',
