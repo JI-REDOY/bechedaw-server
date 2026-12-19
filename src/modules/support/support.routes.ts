@@ -42,6 +42,11 @@ const adminUpdateSchema = z.object({
   adminReply: z.string().trim().max(3000).optional(),
 });
 
+const trackTicketSchema = z.object({
+  ticketId: z.string().trim().min(4, 'Enter your Ticket ID.').max(64),
+  email: z.string().trim().email('Enter the email used when sending.').max(160),
+});
+
 const TOPIC_LABELS: Record<string, string> = {
   order: 'Order Issue',
   seller: 'Seller Verification',
@@ -131,6 +136,78 @@ router.post(
   }),
 );
 
+// Public: track a ticket by Ticket ID (full _id OR 6-char short ID) + matching email
+router.post(
+  '/track',
+  validateRequest(trackTicketSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const rawId = String(req.body.ticketId).replace(/^#/, '').trim();
+    const email = String(req.body.email).trim().toLowerCase();
+
+    let ticket = null;
+    if (mongoose.Types.ObjectId.isValid(rawId)) {
+      ticket = await ContactMessageModel.findOne({ _id: rawId, email });
+    } else if (/^[a-f0-9]{6,12}$/i.test(rawId)) {
+      const candidates = await ContactMessageModel.find({ email }).sort({ createdAt: -1 }).limit(30);
+      ticket =
+        candidates.find((c) => c._id.toString().toLowerCase().endsWith(rawId.toLowerCase())) || null;
+    }
+
+    if (!ticket) {
+      throw new AppError(404, 'No support ticket found matching that Ticket ID and email.');
+    }
+
+    const replies =
+      Array.isArray(ticket.replies) && ticket.replies.length > 0
+        ? ticket.replies
+        : ticket.adminReply
+          ? [
+              {
+                sender: 'admin',
+                senderName: 'Bechedaw Support',
+                text: ticket.adminReply,
+                at: ticket.repliedAt || ticket.updatedAt,
+              },
+            ]
+          : [];
+
+    res.json({
+      success: true,
+      data: {
+        _id: ticket._id.toString(),
+        shortId: ticket._id.toString().slice(-6).toUpperCase(),
+        name: ticket.name,
+        email: ticket.email,
+        topic: ticket.topic,
+        subject: ticket.subject,
+        message: ticket.message,
+        status: ticket.status,
+        adminReply: ticket.adminReply || '',
+        repliedAt: ticket.repliedAt,
+        replies,
+        createdAt: ticket.createdAt,
+        updatedAt: ticket.updatedAt,
+      },
+    });
+  }),
+);
+
+// Authenticated User / Seller: view all support tickets matching userId or account email
+router.get(
+  '/my',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const tickets = await ContactMessageModel.find({
+      $or: [{ userId: req.user!._id }, { email: req.user!.email.toLowerCase() }],
+    })
+      .populate('repliedBy', 'name')
+      .sort({ updatedAt: -1 })
+      .limit(50);
+
+    res.json({ success: true, data: tickets });
+  }),
+);
+
 // Admin: list & search support tickets with live status counts
 router.get(
   '/admin',
@@ -196,17 +273,35 @@ router.patch(
 
     if (status) ticket.status = status;
 
-    let emailed = false;
+    let emailResult: { ok: boolean; error?: string } | null = null;
     if (adminReply && adminReply.trim()) {
       const cleanReply = adminReply.trim();
+      const now = new Date();
+      // Preserve legacy single reply inside thread if migrating an older ticket
+      if ((!ticket.replies || ticket.replies.length === 0) && ticket.adminReply) {
+        ticket.replies = [
+          {
+            sender: 'admin',
+            senderName: 'Bechedaw Support',
+            text: ticket.adminReply,
+            at: ticket.repliedAt || ticket.updatedAt,
+          },
+        ];
+      }
+      ticket.replies.push({
+        sender: 'admin',
+        senderName: req.user!.name || 'Admin Support',
+        text: cleanReply,
+        at: now,
+      });
       ticket.adminReply = cleanReply;
       ticket.repliedBy = req.user!._id;
-      ticket.repliedAt = new Date();
+      ticket.repliedAt = now;
       if (!status && ticket.status === 'open') {
         ticket.status = 'resolved';
       }
 
-      await sendEmailNotification({
+      emailResult = await sendEmailNotification({
         to: ticket.email,
         subject: `Re: ${ticket.subject || 'Your Bechedaw.com Support Request'} [#${ticket._id.toString().slice(-6).toUpperCase()}]`,
         html: `
@@ -224,15 +319,17 @@ router.patch(
           </div>
         `,
       });
-      emailed = true;
 
-      if (ticket.userId) {
+      const targetUserId =
+        ticket.userId || (await UserModel.findOne({ email: ticket.email.toLowerCase() }).select('_id'))?._id;
+      if (targetUserId) {
+        if (!ticket.userId) ticket.userId = targetUserId;
         await createNotification({
-          userId: ticket.userId,
+          userId: targetUserId,
           type: 'system',
           title: 'Support Team Replied to Your Inquiry',
           message: `Ticket #${ticket._id.toString().slice(-6).toUpperCase()}: "${cleanReply.slice(0, 120)}${cleanReply.length > 120 ? '...' : ''}"`,
-          link: '/contact',
+          link: '/dashboard/user/support',
         }).catch(() => {});
       }
     }
@@ -242,7 +339,13 @@ router.patch(
 
     res.json({
       success: true,
-      message: emailed ? 'Reply emailed and ticket updated.' : 'Ticket status updated.',
+      emailSent: emailResult ? emailResult.ok : undefined,
+      emailError: emailResult && !emailResult.ok ? emailResult.error : undefined,
+      message: emailResult
+        ? emailResult.ok
+          ? 'Reply emailed and ticket updated.'
+          : `Reply saved, but email failed: ${emailResult.error}`
+        : 'Ticket status updated.',
       data: ticket,
     });
   }),

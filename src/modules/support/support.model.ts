@@ -3,6 +3,13 @@ import mongoose, { Document, Schema, Types } from 'mongoose';
 export type SupportTopic = 'order' | 'seller' | 'refund' | 'general';
 export type SupportStatus = 'open' | 'in_progress' | 'resolved';
 
+export interface ISupportReply {
+  sender: 'admin' | 'user';
+  senderName: string;
+  text: string;
+  at: Date;
+}
+
 export interface IContactMessage extends Document {
   _id: Types.ObjectId;
   userId?: Types.ObjectId | null;
@@ -13,11 +20,22 @@ export interface IContactMessage extends Document {
   message: string;
   status: SupportStatus;
   adminReply?: string;
+  replies: ISupportReply[];
   repliedBy?: Types.ObjectId | null;
   repliedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const supportReplySchema = new Schema<ISupportReply>(
+  {
+    sender: { type: String, enum: ['admin', 'user'], required: true },
+    senderName: { type: String, required: true, trim: true, maxlength: 100 },
+    text: { type: String, required: true, trim: true, maxlength: 3000 },
+    at: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
 
 const contactMessageSchema = new Schema<IContactMessage>(
   {
@@ -39,6 +57,7 @@ const contactMessageSchema = new Schema<IContactMessage>(
       index: true,
     },
     adminReply: { type: String, trim: true, maxlength: 3000, default: '' },
+    replies: { type: [supportReplySchema], default: [] },
     repliedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     repliedAt: { type: Date, default: null },
   },
