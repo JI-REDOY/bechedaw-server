@@ -361,8 +361,9 @@ router.get(
     const limitNum = Math.min(50, Math.max(1, Number(limit) || 20));
     const skip = (pageNum - 1) * limitNum;
 
+    const selectCols = role === 'seller' ? '+nidNumber +nidDocumentUrl' : '';
     const [users, total] = await Promise.all([
-      UserModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum),
+      UserModel.find(filter).select(selectCols).sort({ createdAt: -1 }).skip(skip).limit(limitNum),
       UserModel.countDocuments(filter),
     ]);
 

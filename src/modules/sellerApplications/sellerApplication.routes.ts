@@ -101,7 +101,10 @@ router.get(
     }
 
     const apps = await SellerApplicationModel.find(filter)
-      .populate('userId', 'name email profileImage phone address role sellerStatus isBanned')
+      .populate(
+        'userId',
+        'name email profileImage phone address role sellerStatus isBanned isIdentityVerified verificationStatus +nidNumber +nidDocumentUrl',
+      )
       .populate('reviewedBy', 'name email')
       .sort({ createdAt: -1 });
 

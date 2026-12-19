@@ -21,7 +21,7 @@ const sellerApplicationSchema = new Schema<ISellerApplication>(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     businessName: { type: String, required: true, trim: true },
     businessDescription: { type: String, required: true, trim: true },
-    nidOrDocument: { type: String, required: true, trim: true },
+    nidOrDocument: { type: String, default: '', trim: true },
     status: {
       type: String,
       enum: ['pending', 'approved', 'rejected'],
