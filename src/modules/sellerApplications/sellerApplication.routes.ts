@@ -133,6 +133,18 @@ router.patch(
         applicant.sellerStatus = 'approved';
         applicant.businessName = appDoc.businessName;
         applicant.businessDescription = appDoc.businessDescription;
+        // Seller applications already supply NID/document — grant Verified Identity Seal automatically
+        if (appDoc.nidOrDocument) {
+          applicant.isIdentityVerified = true;
+          applicant.verificationStatus = 'verified';
+          applicant.verificationRejectionReason = '';
+          applicant.identityVerifiedAt = applicant.identityVerifiedAt || new Date();
+          if (appDoc.nidOrDocument.startsWith('http')) {
+            applicant.nidDocumentUrl = applicant.nidDocumentUrl || appDoc.nidOrDocument;
+          } else {
+            applicant.nidNumber = applicant.nidNumber || appDoc.nidOrDocument;
+          }
+        }
       } else {
         if (applicant.role === 'seller') {
           applicant.sellerStatus = 'rejected';

@@ -127,7 +127,7 @@ router.get(
     const [items, total] = await Promise.all([
       ListingModel.find(filter)
         .populate('categoryId', 'name slug')
-        .populate('sellerId', 'name businessName profileImage sellerStatus address')
+        .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus address')
         .sort(sortQuery)
         .skip(skip)
         .limit(limitNum),
@@ -155,7 +155,7 @@ router.get(
       isFeatured: true,
     })
       .populate('categoryId', 'name slug')
-      .populate('sellerId', 'name businessName profileImage sellerStatus')
+      .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus')
       .sort({ createdAt: -1 })
       .limit(8);
 
@@ -373,7 +373,7 @@ router.get(
     const [items, total] = await Promise.all([
       ListingModel.find(filter)
         .populate('categoryId', 'name slug')
-        .populate('sellerId', 'name email businessName sellerStatus')
+        .populate('sellerId', 'name email businessName sellerStatus isIdentityVerified verificationStatus')
         .sort(sortMap[String(sort)] || sortMap.newest)
         .skip(skip)
         .limit(limitNum),
@@ -461,7 +461,7 @@ router.get(
 
     const listing = await ListingModel.findById(id)
       .populate('categoryId', 'name slug')
-      .populate('sellerId', 'name businessName businessDescription profileImage sellerStatus address phone createdAt');
+      .populate('sellerId', 'name businessName businessDescription profileImage sellerStatus isIdentityVerified verificationStatus identityVerifiedAt address phone createdAt');
 
     if (!listing) throw new AppError(404, 'Listing not found.');
 

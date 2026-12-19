@@ -7,10 +7,26 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { UserModel } from './user.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { OrderModel } from '../orders/order.model.js';
+import { ReviewModel } from '../reviews/review.model.js';
 import { AppError } from '../../utils/appError.js';
 import { createNotification } from '../notifications/notification.service.js';
+import { getSocketIO } from '../chat/chat.socket.js';
 
 const router = Router();
+
+const identityVerifySchema = z.object({
+  nidNumber: z
+    .string()
+    .trim()
+    .min(6, 'Please enter a valid NID / Passport number (min 6 characters).')
+    .max(40),
+  nidDocumentUrl: z.string().url('Please upload a valid document image/PDF.').or(z.literal('')).optional().default(''),
+});
+
+const identityReviewSchema = z.object({
+  status: z.enum(['verified', 'rejected']),
+  rejectionReason: z.string().trim().max(300).optional().default(''),
+});
 
 const updateProfileSchema = z.object({
   name: z.string().min(2).max(80).optional(),
@@ -58,6 +74,218 @@ router.patch(
     );
 
     res.json({ success: true, message: 'Profile updated successfully.', data: updated });
+  }),
+);
+
+// Public safe profile card (NO email, phone, address, or raw NID leaked!)
+router.get(
+  '/public/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid user ID.');
+    }
+
+    const user = await UserModel.findById(id).select(
+      'name profileImage role sellerStatus businessName businessDescription isIdentityVerified verificationStatus identityVerifiedAt createdAt isBanned',
+    );
+    if (!user || user.isBanned) {
+      throw new AppError(404, 'Profile not found.');
+    }
+
+    const [listings, completedOrders, ratingAgg, recentReviews] = await Promise.all([
+      ListingModel.find({
+        sellerId: user._id,
+        status: { $in: ['approved', 'active'] },
+      })
+        .populate('categoryId', 'name slug')
+        .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus')
+        .sort({ createdAt: -1 })
+        .limit(12),
+      OrderModel.countDocuments({
+        $or: [{ sellerId: user._id }, { buyerId: user._id }],
+        status: 'delivered',
+      }),
+      ReviewModel.aggregate([
+        { $match: { sellerId: user._id } },
+        { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } },
+      ]),
+      ReviewModel.find({ sellerId: user._id })
+        .populate('reviewerId', 'name profileImage isIdentityVerified')
+        .populate('listingId', 'title')
+        .sort({ createdAt: -1 })
+        .limit(6),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        profile: {
+          _id: user._id,
+          name: user.name,
+          profileImage: user.profileImage,
+          role: user.role,
+          sellerStatus: user.sellerStatus,
+          businessName: user.businessName,
+          businessDescription: user.businessDescription,
+          isIdentityVerified: Boolean(user.isIdentityVerified),
+          verificationStatus: user.verificationStatus || 'unverified',
+          identityVerifiedAt: user.identityVerifiedAt || null,
+          createdAt: user.createdAt,
+        },
+        stats: {
+          activeListings: listings.length,
+          completedTrades: completedOrders,
+          avgRating: ratingAgg[0]?.avgRating ? Number(ratingAgg[0].avgRating.toFixed(1)) : 0,
+          reviewCount: ratingAgg[0]?.count || 0,
+        },
+        listings,
+        recentReviews,
+      },
+    });
+  }),
+);
+
+// Authenticated User/Seller: get own verification status (with masked NID tail only)
+router.get(
+  '/me/verification',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.user!._id).select(
+      'isIdentityVerified verificationStatus verificationRejectionReason identityVerifiedAt +nidNumber +nidDocumentUrl',
+    );
+    const rawNid = user?.nidNumber || '';
+    const maskedNid =
+      rawNid.length > 4 ? `${'•'.repeat(Math.min(8, rawNid.length - 4))}${rawNid.slice(-4)}` : rawNid;
+
+    res.json({
+      success: true,
+      data: {
+        isIdentityVerified: Boolean(user?.isIdentityVerified),
+        verificationStatus: user?.verificationStatus || 'unverified',
+        verificationRejectionReason: user?.verificationRejectionReason || '',
+        identityVerifiedAt: user?.identityVerifiedAt || null,
+        maskedNid,
+        hasDocument: Boolean(user?.nidDocumentUrl),
+      },
+    });
+  }),
+);
+
+// Authenticated User/Seller: submit NID verification request (works for BOTH buyers & sellers!)
+router.post(
+  '/me/verify-identity',
+  requireAuth,
+  validateRequest(identityVerifySchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.user!._id);
+    if (!user) throw new AppError(404, 'User not found.');
+    if (user.isIdentityVerified && user.verificationStatus === 'verified') {
+      throw new AppError(400, 'Your identity is already verified.');
+    }
+
+    user.nidNumber = req.body.nidNumber;
+    if (req.body.nidDocumentUrl) {
+      user.nidDocumentUrl = req.body.nidDocumentUrl;
+    }
+    user.verificationStatus = 'pending';
+    user.verificationRejectionReason = '';
+    user.isIdentityVerified = false;
+    await user.save();
+
+    // Notify Admins in-app + email + real-time socket
+    const admins = await UserModel.find({ role: 'admin', isBanned: { $ne: true } }).select('_id');
+    const io = getSocketIO();
+    await Promise.all(
+      admins.map(async (admin) => {
+        await createNotification({
+          userId: admin._id,
+          type: 'system',
+          title: `New NID Verification Request (${user.role.toUpperCase()})`,
+          message: `${user.name} (${user.email}) submitted NID documents for profile verification.`,
+          link: '/dashboard/admin/users?tab=verifications',
+          sendEmail: true,
+        }).catch(() => {});
+        if (io) {
+          io.to(`user:${admin._id.toString()}`).emit('identity:new', { userId: user._id.toString(), name: user.name });
+        }
+      }),
+    );
+
+    res.status(200).json({
+      success: true,
+      message: 'NID submitted! Admin will review your identity shortly.',
+      data: {
+        verificationStatus: 'pending',
+        isIdentityVerified: false,
+      },
+    });
+  }),
+);
+
+// Admin: list all NID verification submissions (includes private NID & document URL for admin audit)
+router.get(
+  '/admin/verifications',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { status } = req.query;
+    const filter: Record<string, unknown> =
+      status && typeof status === 'string' && ['pending', 'verified', 'rejected'].includes(status)
+        ? { verificationStatus: status }
+        : { verificationStatus: { $in: ['pending', 'verified', 'rejected'] } };
+
+    const records = await UserModel.find(filter)
+      .select(
+        'name email profileImage role sellerStatus businessName isIdentityVerified verificationStatus verificationRejectionReason identityVerifiedAt updatedAt createdAt +nidNumber +nidDocumentUrl',
+      )
+      .sort({ updatedAt: -1 })
+      .limit(100);
+
+    res.json({ success: true, data: records });
+  }),
+);
+
+// Admin: approve or reject a user/seller NID verification request
+router.patch(
+  '/admin/:id/verify-identity',
+  requireAuth,
+  requireRole('admin'),
+  validateRequest(identityReviewSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const target = await UserModel.findById(req.params.id);
+    if (!target) throw new AppError(404, 'User not found.');
+
+    const { status, rejectionReason } = req.body as { status: 'verified' | 'rejected'; rejectionReason?: string };
+    target.verificationStatus = status;
+    target.isIdentityVerified = status === 'verified';
+    target.verificationRejectionReason = status === 'rejected' ? rejectionReason || 'NID document unclear or mismatched.' : '';
+    target.identityVerifiedAt = status === 'verified' ? new Date() : null;
+    await target.save();
+
+    await createNotification({
+      userId: target._id,
+      type: 'system',
+      title:
+        status === 'verified'
+          ? 'Identity Verified! Official Seal Unlocked'
+          : 'NID Verification Not Approved',
+      message:
+        status === 'verified'
+          ? 'Congratulations! Your NID has been verified by our team. Your profile now displays the official Bechedaw Verified Seal & badge.'
+          : `Your NID verification was rejected.${rejectionReason ? ` Reason: ${rejectionReason}` : ''} You can re-upload a clear document anytime in Profile Settings.`,
+      link: target.role === 'seller' ? '/dashboard/seller/profile' : '/dashboard/user/profile',
+      sendEmail: true,
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message:
+        status === 'verified'
+          ? `${target.name} is now NID Verified!`
+          : `Verification rejected for ${target.name}.`,
+      data: target,
+    });
   }),
 );
 
