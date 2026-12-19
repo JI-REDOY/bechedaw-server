@@ -16,17 +16,41 @@ const createReviewSchema = z.object({
   comment: z.string().min(5, 'Please write at least 5 characters').max(1000),
 });
 
-// Public: high-rated buyer reviews for Home Page testimonials
+// Public: buyer reviews for Home Page testimonials carousel & modal
 router.get(
   '/testimonials',
-  asyncHandler(async (_req: Request, res: Response) => {
-    const reviews = await ReviewModel.find({ rating: { $gte: 4 } })
-      .populate('reviewerId', 'name profileImage address')
-      .populate('listingId', 'title')
-      .sort({ createdAt: -1 })
-      .limit(6);
+  asyncHandler(async (req: Request, res: Response) => {
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 50) : 24;
+    const includeAll = req.query.all === 'true';
+    const filter = includeAll ? {} : { rating: { $gte: 4 } };
 
-    res.json({ success: true, data: reviews });
+    const [reviews, stats] = await Promise.all([
+      ReviewModel.find(filter)
+        .populate('reviewerId', 'name profileImage address isIdentityVerified')
+        .populate('listingId', 'title')
+        .sort({ createdAt: -1 })
+        .limit(limit),
+      ReviewModel.aggregate([
+        { $match: filter },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            avgRating: { $avg: '$rating' },
+          },
+        },
+      ]),
+    ]);
+
+    res.json({
+      success: true,
+      data: reviews,
+      meta: {
+        total: stats[0]?.total || 0,
+        avgRating: stats[0] ? Number(stats[0].avgRating.toFixed(1)) : 0,
+      },
+    });
   }),
 );
 
