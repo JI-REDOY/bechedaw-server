@@ -368,4 +368,46 @@ router.delete(
   }),
 );
 
+// Admin: list & search newsletter subscribers
+router.get(
+  '/admin/newsletter',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { search } = req.query;
+    const filter: Record<string, unknown> = {};
+    if (search && typeof search === 'string' && search.trim()) {
+      filter.email = new RegExp(search.trim(), 'i');
+    }
+
+    const [subscribers, total] = await Promise.all([
+      NewsletterSubscriberModel.find(filter).sort({ createdAt: -1 }).limit(500),
+      NewsletterSubscriberModel.countDocuments(),
+    ]);
+
+    res.json({
+      success: true,
+      data: subscribers,
+      total,
+    });
+  }),
+);
+
+// Admin: delete a newsletter subscriber
+router.delete(
+  '/admin/newsletter/:id',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid subscriber ID.');
+    }
+    const deleted = await NewsletterSubscriberModel.findByIdAndDelete(id);
+    if (!deleted) throw new AppError(404, 'Subscriber not found.');
+
+    res.json({ success: true, message: 'Subscriber removed.' });
+  }),
+);
+
 export const supportRoutes = router;
