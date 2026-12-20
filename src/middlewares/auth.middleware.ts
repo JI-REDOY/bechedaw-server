@@ -16,29 +16,69 @@ declare global {
   }
 }
 
+const JWKS_TTL_MS = 5 * 60 * 1000;
+const USER_CACHE_TTL_MS = 8 * 1000;
+
+let cachedJwkKeys: { keys: Awaited<ReturnType<typeof importJWK>>[]; expiresAt: number } = {
+  keys: [],
+  expiresAt: 0,
+};
+
+const userCache = new Map<string, { user: IUser; expiresAt: number }>();
+
+export function invalidateAuthUserCache(userId?: string) {
+  if (!userId) {
+    userCache.clear();
+    return;
+  }
+  userCache.delete(userId.toString());
+}
+
+async function getJwkKeys(forceRefresh = false) {
+  if (!forceRefresh && cachedJwkKeys.keys.length > 0 && cachedJwkKeys.expiresAt > Date.now()) {
+    return cachedJwkKeys.keys;
+  }
+  const db = getMongoDb();
+  const jwksDocs = await db.collection('jwks').find({}).sort({ createdAt: -1 }).limit(5).toArray();
+  const imported: Awaited<ReturnType<typeof importJWK>>[] = [];
+  for (const doc of jwksDocs) {
+    if (!doc.publicKey) continue;
+    try {
+      const publicJwk = (
+        typeof doc.publicKey === 'string' ? JSON.parse(doc.publicKey) : doc.publicKey
+      ) as JWK;
+      imported.push(await importJWK(publicJwk, publicJwk.alg || 'EdDSA'));
+    } catch {
+      // Skip malformed key
+    }
+  }
+  cachedJwkKeys = { keys: imported, expiresAt: Date.now() + JWKS_TTL_MS };
+  return imported;
+}
+
 async function verifyBetterAuthJwt(token: string): Promise<string | null> {
   try {
-    const db = getMongoDb();
-    const jwksDocs = await db.collection('jwks').find({}).sort({ createdAt: -1 }).limit(5).toArray();
-
-    for (const doc of jwksDocs) {
-      if (!doc.publicKey) continue;
-      try {
-        const publicJwk = (
-          typeof doc.publicKey === 'string' ? JSON.parse(doc.publicKey) : doc.publicKey
-        ) as JWK;
-        const key = await importJWK(publicJwk, publicJwk.alg || 'EdDSA');
-        const { payload } = await jwtVerify(token, key, {
-          issuer: env.BETTER_AUTH_URL,
-          audience: env.CLIENT_URL,
-        });
-        const userId = (payload.sub || payload.id) as string | undefined;
-        if (userId) return userId;
-      } catch {
-        // Try next key in rotation
+    const tryKeys = async (keys: Awaited<ReturnType<typeof importJWK>>[]) => {
+      for (const key of keys) {
+        try {
+          const { payload } = await jwtVerify(token, key, {
+            issuer: env.BETTER_AUTH_URL,
+            audience: env.CLIENT_URL,
+          });
+          const userId = (payload.sub || payload.id) as string | undefined;
+          if (userId) return userId;
+        } catch {
+          // Try next key in rotation
+        }
       }
-    }
-    return null;
+      return null;
+    };
+
+    const cachedResult = await tryKeys(await getJwkKeys(false));
+    if (cachedResult) return cachedResult;
+
+    // Key might have rotated — retry once with fresh DB keys
+    return await tryKeys(await getJwkKeys(true));
   } catch {
     return null;
   }
@@ -73,11 +113,19 @@ async function resolveAuthenticatedUser(req: Request): Promise<IUser | null> {
 
   if (!userId) return null;
 
+  const cached = userCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+
   const query = mongoose.Types.ObjectId.isValid(userId)
     ? { _id: new mongoose.Types.ObjectId(userId) }
     : { email: userId };
 
   const user = await UserModel.findOne(query);
+  if (user) {
+    userCache.set(userId, { user, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+  }
   return user;
 }
 

@@ -1,7 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import mongoose from 'mongoose';
-import { requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
+import { invalidateAuthUserCache, requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
 import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { UserModel } from './user.model.js';
@@ -281,6 +281,7 @@ router.patch(
     target.verificationRejectionReason = status === 'rejected' ? rejectionReason || 'NID document unclear or mismatched.' : '';
     target.identityVerifiedAt = status === 'verified' ? new Date() : null;
     await target.save();
+    invalidateAuthUserCache(target._id.toString());
 
     await createNotification({
       userId: target._id,
@@ -427,6 +428,7 @@ router.patch(
 
     target.isBanned = typeof req.body.isBanned === 'boolean' ? req.body.isBanned : !target.isBanned;
     await target.save();
+    invalidateAuthUserCache(target._id.toString());
 
     res.json({
       success: true,
@@ -449,6 +451,7 @@ router.patch(
     target.role = 'seller';
     target.sellerStatus = 'approved';
     await target.save();
+    invalidateAuthUserCache(target._id.toString());
 
     await createNotification({
       userId: target._id,
@@ -485,6 +488,7 @@ router.patch(
     target.role = 'seller';
     target.sellerStatus = status;
     await target.save();
+    invalidateAuthUserCache(target._id.toString());
 
     if (status === 'approved' || status === 'rejected') {
       await createNotification({

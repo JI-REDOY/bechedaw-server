@@ -1,6 +1,6 @@
 import { Request, Response, Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
+import { invalidateAuthUserCache, requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
 import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { SellerApplicationModel } from './sellerApplication.model.js';
@@ -173,6 +173,7 @@ router.patch(
         }
       }
       await applicant.save();
+      invalidateAuthUserCache(applicant._id.toString());
 
       await createNotification({
         userId: applicant._id,
