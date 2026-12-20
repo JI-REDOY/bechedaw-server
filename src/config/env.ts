@@ -1,26 +1,31 @@
 import 'dotenv/config';
 
-const parseOrigins = (raw?: string): string[] => {
-  if (!raw) return ['http://localhost:3000'];
-  return raw
-    .split(',')
-    .map((s) => s.trim())
+const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, '');
+
+const parseOrigins = (...rawValues: Array<string | undefined>): string[] => {
+  const origins = rawValues
+    .flatMap((raw) => (raw ? raw.split(',') : []))
+    .map((s) => stripTrailingSlash(s.trim()))
     .filter(Boolean);
+  return origins.length > 0 ? Array.from(new Set(origins)) : ['http://localhost:3000'];
 };
+
+const primaryClientUrl = parseOrigins(process.env.CLIENT_URL)[0] || 'http://localhost:3000';
+const serverUrl = stripTrailingSlash((process.env.SERVER_URL || 'http://localhost:5000').trim());
 
 export const env = {
   NODE_ENV: process.env.NODE_ENV || 'development',
   PORT: Number(process.env.PORT || 5000),
-  SERVER_URL: process.env.SERVER_URL || 'http://localhost:5000',
-  CLIENT_URL: process.env.CLIENT_URL || 'http://localhost:3000',
-  CLIENT_ORIGINS: parseOrigins(process.env.CLIENT_URL),
+  SERVER_URL: serverUrl,
+  CLIENT_URL: primaryClientUrl,
+  CLIENT_ORIGINS: parseOrigins(process.env.CLIENT_URL, process.env.CLIENT_ORIGINS),
 
   MONGODB_URI: process.env.MONGODB_URI || '',
   MONGODB_DB_NAME: process.env.MONGODB_DB_NAME || 'bechedaw',
 
   BETTER_AUTH_SECRET:
     process.env.BETTER_AUTH_SECRET || 'bechedaw-dev-secret-change-in-production-32chars',
-  BETTER_AUTH_URL: process.env.BETTER_AUTH_URL || process.env.SERVER_URL || 'http://localhost:5000',
+  BETTER_AUTH_URL: stripTrailingSlash((process.env.BETTER_AUTH_URL || serverUrl).trim()),
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || '',
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || '',
 
