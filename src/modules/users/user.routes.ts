@@ -73,6 +73,7 @@ router.patch(
       { $set: allowed },
       { new: true, runValidators: true },
     );
+    invalidateAuthUserCache(req.user!._id.toString());
 
     res.json({ success: true, message: 'Profile updated successfully.', data: updated });
   }),
@@ -193,6 +194,7 @@ router.post(
     user.verificationRejectionReason = '';
     user.isIdentityVerified = false;
     await user.save();
+    invalidateAuthUserCache(user._id.toString());
 
     // Notify Admins in-app + email + real-time socket
     const admins = await UserModel.find({ role: 'admin', isBanned: { $ne: true } }).select('_id');

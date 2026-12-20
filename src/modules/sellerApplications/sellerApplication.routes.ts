@@ -61,6 +61,7 @@ router.post(
         ...(user.role === 'seller' ? { sellerStatus: 'pending' } : {}),
       },
     });
+    invalidateAuthUserCache(user._id.toString());
 
     res.status(201).json({
       success: true,
