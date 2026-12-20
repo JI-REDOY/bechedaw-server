@@ -398,7 +398,9 @@ HOW KEY FEATURES WORK:
    - Sellers can request "Featured" promotion on approved listings; Admins approve/toggle featured items.
 6. Real-Time Chat & Notifications:
    - Live Socket.IO Buyer <-> Seller messaging on listings (/dashboard/messages).
-   - Automated in-app + SMTP email notifications for order confirmations, payment success, shipments, listing approvals/rejections, seller approvals/rejections, NID verification decisions, price drops, and support replies.
+   - Direct Admin <-> Seller messaging (/dashboard/messages): Sellers can click "Message Admin" for help, and Admins can click "Message Seller" (or the Message button in Manage Sellers) to reach any seller directly. Admin real names, emails, and photos stay strictly hidden as anonymous ordered aliases ("Admin 1", "Admin 2", etc.).
+   - Automated in-app + SMTP email notifications for order confirmations, payment success, shipments, listing approvals/rejections, seller approvals/rejections, NID verification decisions, price drops, brand promotions, and support replies.
+   - Brand Promotion subscriptions (/promote) include exact auto-expiration timers, live countdown pills, and downloadable A4 PDF + 48mm thermal POS receipts in Seller My Purchases (/dashboard/seller/purchases) and Admin Transactions (/dashboard/admin/transactions).
 7. Dashboards:
    - User/Buyer (/dashboard/user): Overview KPIs, My Orders, Reviews, Wishlist, Become a Seller, Profile & NID, Support Tickets, Messages.
    - Seller (/dashboard/seller): Overview KPIs & analytics, My Listings, Create/Edit Listing, My Sales (Ship/Deliver + POS Dispatch Slip), My Purchases (seller as buyer), Profile & NID, Messages.

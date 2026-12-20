@@ -11,6 +11,7 @@ import { OrderModel } from '../orders/order.model.js';
 import { PaymentModel } from '../payments/payment.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { SellerApplicationModel } from '../sellerApplications/sellerApplication.model.js';
+import { BrandPromotionModel } from '../brandPromotions/brandPromotion.model.js';
 
 const router = Router();
 
@@ -282,6 +283,7 @@ router.get(
       sellerAppsAgg,
       sellerAppTrendsAgg,
       topSellersAgg,
+      promoRevenueAgg,
     ] = await Promise.all([
       UserModel.aggregate([
         {
@@ -432,6 +434,31 @@ router.get(
         { $sort: { totalRevenue: -1 } },
         { $limit: 5 },
       ]),
+      BrandPromotionModel.aggregate([
+        { $match: { paymentStatus: 'paid' } },
+        {
+          $group: {
+            _id: null,
+            promoRevenue: { $sum: '$amount' },
+            promoCount: { $sum: 1 },
+            activeCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ['$status', 'active'] },
+                      { $gt: ['$expiresAt', new Date()] },
+                    ],
+                  },
+                  1,
+                  0,
+                ],
+              },
+            },
+          },
+        },
+        { $project: { _id: 0 } },
+      ]),
     ]);
 
     const totalOrders = await OrderModel.countDocuments();
@@ -495,7 +522,12 @@ router.get(
           pendingSellers,
           listings: listingsSummary,
           totalOrders,
-          totalRevenue: orderRevenueAgg[0]?.totalRevenue || 0,
+          totalRevenue:
+            (orderRevenueAgg[0]?.totalRevenue || 0) + (promoRevenueAgg[0]?.promoRevenue || 0),
+          orderRevenue: orderRevenueAgg[0]?.totalRevenue || 0,
+          promoRevenue: promoRevenueAgg[0]?.promoRevenue || 0,
+          promoCount: promoRevenueAgg[0]?.promoCount || 0,
+          activePromos: promoRevenueAgg[0]?.activeCount || 0,
           paidTransactions: orderRevenueAgg[0]?.paidCount || 0,
           sellerApplications: appCounts,
         },
