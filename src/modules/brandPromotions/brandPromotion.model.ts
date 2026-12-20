@@ -12,6 +12,7 @@ export interface IBrandPromotion {
   amount: number;
   status: BrandPromoStatus;
   paymentStatus: 'unpaid' | 'paid' | 'failed';
+  isPaused?: boolean;
   transactionId?: string;
   stripePaymentIntentId?: string;
   startsAt?: Date | null;
@@ -59,6 +60,11 @@ const brandPromotionSchema = new Schema<IBrandPromotion>(
       type: String,
       enum: ['unpaid', 'paid', 'failed'],
       default: 'unpaid',
+    },
+    isPaused: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     transactionId: {
       type: String,

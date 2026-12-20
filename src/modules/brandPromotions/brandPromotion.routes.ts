@@ -189,18 +189,20 @@ router.get(
 
     const now = new Date();
 
-    // Filter strictly by expiresAt > now (zero slow write query on every homepage load!)
+    // Filter strictly by expiresAt > now and not paused (zero slow write query on homepage load!)
     const activePromos = await BrandPromotionModel.find({
       status: 'active',
       paymentStatus: 'paid',
+      isPaused: { $ne: true },
       expiresAt: { $gt: now },
     })
       .populate('sellerId', 'name businessName profileImage isIdentityVerified sellerStatus isBanned')
       .sort({ expiresAt: -1 })
       .lean();
 
-    // Deduplicate per seller (keep latest expiring active record) and exclude banned sellers
-    const seenSellers = new Set<string>();
+    // Deduplicate per (sellerId + normalized brandName) so sellers running
+    // multiple distinct promoted brands see ALL of them live on the marquee!
+    const seenBrandKeys = new Set<string>();
     const items: Array<{
       id: string;
       sellerId: string;
@@ -223,13 +225,15 @@ router.get(
 
       if (!seller?._id || seller.isBanned) continue;
       const sid = String(seller._id);
-      if (seenSellers.has(sid)) continue;
-      seenSellers.add(sid);
+      const displayBrand = promo.brandName || seller.businessName || seller.name || 'Verified Shop';
+      const brandKey = `${sid}::${displayBrand.trim().toLowerCase()}`;
+      if (seenBrandKeys.has(brandKey)) continue;
+      seenBrandKeys.add(brandKey);
 
       items.push({
         id: String(promo._id),
         sellerId: sid,
-        brandName: promo.brandName || seller.businessName || seller.name || 'Verified Shop',
+        brandName: displayBrand,
         isIdentityVerified: Boolean(seller.isIdentityVerified),
         profileImage: seller.profileImage || '',
         planKey: promo.planKey,
@@ -506,6 +510,46 @@ router.get(
       success: true,
       data: promos,
       meta: { total: promos.length, totalRevenue, activeCount },
+    });
+  }),
+);
+
+/** Seller owner or Admin: toggle a running brand promotion Live (ON) / Paused (OFF) */
+router.patch(
+  '/:id/toggle',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid promotion ID.');
+    }
+
+    const promo = await BrandPromotionModel.findById(id);
+    if (!promo) throw new AppError(404, 'Promotion record not found.');
+
+    const uid = req.user!._id.toString();
+    if (uid !== promo.sellerId.toString() && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Forbidden: Cannot modify another seller’s promotion.');
+    }
+    if (promo.paymentStatus !== 'paid') {
+      throw new AppError(400, 'Only paid promotions can be toggled.');
+    }
+    if (!promo.expiresAt || new Date(promo.expiresAt) <= new Date()) {
+      throw new AppError(400, 'This promotion has already expired.');
+    }
+
+    const nextPaused =
+      typeof req.body?.isPaused === 'boolean' ? req.body.isPaused : !promo.isPaused;
+    promo.isPaused = nextPaused;
+    await promo.save();
+    invalidateCachePrefix('brand-promos:');
+
+    res.json({
+      success: true,
+      message: nextPaused
+        ? `"${promo.brandName}" paused and hidden from homepage marquee.`
+        : `"${promo.brandName}" is now live on the homepage marquee!`,
+      data: promo,
     });
   }),
 );
