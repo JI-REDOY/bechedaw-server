@@ -464,6 +464,114 @@ router.post(
   }),
 );
 
+// ================= SSLCOMMERZ SANDBOX DEMO CHECKOUT (WHEN EXTERNAL SANDBOX IS DOWN) =================
+
+router.post(
+  '/sslcommerz/demo-init',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await validatePayableOrder(String(req.body.orderId), req.user!._id.toString());
+    const transactionId = generateTransactionId('SSL');
+
+    await PaymentModel.create({
+      orderId: order._id,
+      transactionId,
+      amount: order.amount,
+      method: 'sslcommerz',
+      status: 'pending',
+      gatewayResponse: { mode: 'sandbox-demo', initiated: true },
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        orderId: order._id.toString(),
+        transactionId,
+        amount: order.amount,
+        customerName: order.shippingAddress.fullName || req.user!.name,
+        customerEmail: req.user!.email,
+        customerPhone: order.shippingAddress.phone || '',
+        itemTitle: order.listingSnapshot.title,
+      },
+    });
+  }),
+);
+
+router.post(
+  '/sslcommerz/demo-confirm',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = String(req.body.orderId || '');
+    const transactionId = String(req.body.transactionId || '');
+    const channel = String(req.body.channel || 'bkash').slice(0, 32);
+    const accountRef = String(req.body.accountRef || '').slice(0, 40);
+    const action = req.body.action === 'fail' ? 'fail' : 'success';
+
+    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+      throw new AppError(400, 'Invalid orderId.');
+    }
+    if (!transactionId) {
+      throw new AppError(400, 'transactionId is required.');
+    }
+
+    const orderDoc = await OrderModel.findById(orderId);
+    if (!orderDoc) throw new AppError(404, 'Order not found.');
+    if (
+      orderDoc.buyerId.toString() !== req.user!._id.toString() &&
+      req.user!.role !== 'admin'
+    ) {
+      throw new AppError(403, 'Forbidden: Cannot verify another user’s payment.');
+    }
+    if (orderDoc.status === 'cancelled' || orderDoc.status === 'refunded') {
+      throw new AppError(400, 'Cannot finalize payment for a cancelled or refunded order.');
+    }
+
+    if (action === 'fail') {
+      await PaymentModel.findOneAndUpdate(
+        { transactionId, orderId: orderDoc._id },
+        {
+          $set: {
+            status: 'failed',
+            gatewayResponse: { mode: 'sandbox-demo', channel, simulatedFailure: true },
+          },
+        },
+      );
+      return res.status(200).json({
+        success: false,
+        status: 'failed',
+        message: 'Simulated SSLCommerz payment failure.',
+      });
+    }
+
+    // Reuse strictly DB-derived order amount
+    const result = await finalizeVerifiedPayment({
+      orderId: orderDoc._id,
+      transactionId,
+      method: 'sslcommerz',
+      amount: orderDoc.amount,
+      gatewayResponse: {
+        mode: 'sandbox-demo',
+        channel,
+        maskedAccount: accountRef ? `***${accountRef.slice(-4)}` : 'sandbox',
+        verifiedAt: new Date().toISOString(),
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: result.alreadyProcessed
+        ? 'Payment was already verified.'
+        : 'SSLCommerz sandbox payment verified and order confirmed!',
+      data: {
+        orderId: orderDoc._id.toString(),
+        transactionId,
+        amount: orderDoc.amount,
+        alreadyProcessed: result.alreadyProcessed,
+      },
+    });
+  }),
+);
+
 router.post(
   '/sslcommerz/success',
   asyncHandler(async (req: Request, res: Response) => {
