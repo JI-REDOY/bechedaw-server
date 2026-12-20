@@ -9,6 +9,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/appError.js';
 import { createNotification } from '../notifications/notification.service.js';
+import { streamBrandPromoReceiptPdf } from '../orders/receipt.service.js';
 import { BrandPromoPlanKey, BrandPromotionModel } from './brandPromotion.model.js';
 
 const router = Router();
@@ -368,13 +369,74 @@ router.get(
   requireAuth,
   requireRole('admin'),
   asyncHandler(async (_req: Request, res: Response) => {
+    const now = new Date();
+    await BrandPromotionModel.updateMany(
+      { status: 'active', expiresAt: { $lte: now } },
+      { $set: { status: 'expired' } },
+    );
+
     const promos = await BrandPromotionModel.find({ paymentStatus: 'paid' })
       .populate('sellerId', 'name email businessName isIdentityVerified')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
     const totalRevenue = promos.reduce((acc, p) => acc + (p.amount || 0), 0);
-    res.json({ success: true, data: promos, meta: { total: promos.length, totalRevenue } });
+    const activeCount = promos.filter(
+      (p) => p.status === 'active' && p.expiresAt && new Date(p.expiresAt) > now,
+    ).length;
+    res.json({
+      success: true,
+      data: promos,
+      meta: { total: promos.length, totalRevenue, activeCount },
+    });
+  }),
+);
+
+/** Seller owner or Admin: download official A4 PDF receipt for a paid brand promotion */
+router.get(
+  '/:id/receipt',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid promotion ID.');
+    }
+
+    const promo = await BrandPromotionModel.findById(id).populate(
+      'sellerId',
+      'name email businessName',
+    );
+    if (!promo) throw new AppError(404, 'Promotion record not found.');
+
+    const seller = promo.sellerId as unknown as {
+      _id: mongoose.Types.ObjectId;
+      name?: string;
+      businessName?: string;
+      email?: string;
+    };
+    const uid = req.user!._id.toString();
+    if (uid !== seller._id.toString() && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Forbidden: Cannot access another seller’s receipt.');
+    }
+    if (promo.paymentStatus !== 'paid') {
+      throw new AppError(400, 'Receipt is only available for paid promotions.');
+    }
+
+    streamBrandPromoReceiptPdf(res, {
+      promotionId: promo._id.toString(),
+      transactionId: promo.transactionId || promo.stripePaymentIntentId || promo._id.toString(),
+      brandName: promo.brandName,
+      planKey: promo.planKey,
+      durationDays: promo.durationDays,
+      amount: promo.amount,
+      sellerName: seller.businessName || seller.name || 'Seller',
+      sellerEmail: seller.email || '',
+      startsAt: promo.startsAt ? new Date(promo.startsAt) : new Date(promo.createdAt),
+      expiresAt: promo.expiresAt
+        ? new Date(promo.expiresAt)
+        : new Date(new Date(promo.createdAt).getTime() + promo.durationDays * 86400000),
+      paidAt: new Date(promo.updatedAt || promo.createdAt),
+    });
   }),
 );
 
