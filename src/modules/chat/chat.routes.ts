@@ -113,12 +113,14 @@ function serializeConversation(
   },
   viewerIsAdmin: boolean,
   aliasById: Map<string, string>,
+  unreadCount = 0,
 ) {
   const obj = typeof conv.toObject === 'function' ? conv.toObject() : conv;
   const rawParticipants = Array.isArray(obj.participants) ? (obj.participants as RawUserShape[]) : [];
   return {
     ...obj,
     type: obj.type || 'listing',
+    unreadCount,
     participants: rawParticipants.map((p) => formatParticipant(p, viewerIsAdmin, aliasById)),
   };
 }
@@ -284,6 +286,28 @@ router.post(
   }),
 );
 
+// Lightweight unread message count for dashboard sidebar badge
+router.get(
+  '/unread-count',
+  asyncHandler(async (req: Request, res: Response) => {
+    const isAdmin = req.user!.role === 'admin';
+    const filter = isAdmin
+      ? { $or: [{ participants: req.user!._id }, { type: 'admin_seller' }] }
+      : { participants: req.user!._id };
+    const convs = await ConversationModel.find(filter).select('_id').lean();
+    if (convs.length === 0) {
+      res.json({ success: true, data: { count: 0 } });
+      return;
+    }
+    const count = await MessageModel.countDocuments({
+      conversationId: { $in: convs.map((c) => c._id) },
+      senderId: { $ne: req.user!._id },
+      readBy: { $ne: req.user!._id },
+    });
+    res.json({ success: true, data: { count } });
+  }),
+);
+
 // List all conversations for current user (admins see all admin_seller threads too)
 router.get(
   '/conversations',
@@ -301,10 +325,53 @@ router.get(
       getAdminAliasMap(),
     ]);
 
+    const unreadMap = new Map<string, number>();
+    if (conversations.length > 0) {
+      const unreadAgg = await MessageModel.aggregate<{
+        _id: mongoose.Types.ObjectId;
+        count: number;
+      }>([
+        {
+          $match: {
+            conversationId: { $in: conversations.map((c) => c._id) },
+            senderId: { $ne: req.user!._id },
+            readBy: { $ne: req.user!._id },
+          },
+        },
+        { $group: { _id: '$conversationId', count: { $sum: 1 } } },
+      ]);
+      for (const row of unreadAgg) {
+        unreadMap.set(row._id.toString(), row.count);
+      }
+    }
+
     res.json({
       success: true,
-      data: conversations.map((c) => serializeConversation(c, isAdmin, aliasById)),
+      data: conversations.map((c) =>
+        serializeConversation(c, isAdmin, aliasById, unreadMap.get(c._id.toString()) || 0),
+      ),
     });
+  }),
+);
+
+// Mark all messages in a conversation as read for the current user
+router.patch(
+  '/conversations/:id/read',
+  asyncHandler(async (req: Request, res: Response) => {
+    const conv = await ConversationModel.findById(req.params.id).select('participants type');
+    if (!conv) throw new AppError(404, 'Conversation not found.');
+    const isAdmin = req.user!.role === 'admin';
+    const isParticipant = conv.participants.some(
+      (p: mongoose.Types.ObjectId) => p.toString() === req.user!._id.toString(),
+    );
+    if (!isParticipant && !(isAdmin && conv.type === 'admin_seller')) {
+      throw new AppError(403, 'You are not part of this conversation.');
+    }
+    await MessageModel.updateMany(
+      { conversationId: conv._id, readBy: { $ne: req.user!._id } },
+      { $addToSet: { readBy: req.user!._id } },
+    );
+    res.json({ success: true });
   }),
 );
 
