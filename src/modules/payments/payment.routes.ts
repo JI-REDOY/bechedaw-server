@@ -11,6 +11,7 @@ import { PaymentModel } from './payment.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { AppError } from '../../utils/appError.js';
+import { invalidateCachePrefix } from '../../utils/cache.js';
 
 const router = Router();
 
@@ -72,6 +73,7 @@ async function finalizeVerifiedPayment(params: {
 
   // Mark listing as sold so no second buyer can purchase it
   await ListingModel.updateOne({ _id: order.listingId }, { $set: { status: 'sold' } });
+  invalidateCachePrefix('listings:', 'categories:');
 
   // Notify buyer & seller (+ email)
   await Promise.all([

@@ -7,8 +7,18 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ReviewModel } from './review.model.js';
 import { OrderModel } from '../orders/order.model.js';
 import { AppError } from '../../utils/appError.js';
+import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
 
 const router = Router();
+
+router.use((req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) invalidateCachePrefix('reviews:', 'listings:');
+    });
+  }
+  next();
+});
 
 const createReviewSchema = z.object({
   orderId: z.string().refine((v) => mongoose.Types.ObjectId.isValid(v), 'Valid orderId is required'),
@@ -23,6 +33,12 @@ router.get(
     const rawLimit = Number(req.query.limit);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 50) : 24;
     const includeAll = req.query.all === 'true';
+    const cacheKey = `reviews:testimonials:${limit}:${includeAll ? 'all' : 'top'}`;
+    const cached = getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
     const filter = includeAll ? {} : { rating: { $gte: 4 } };
 
     const [reviews, stats] = await Promise.all([
@@ -43,14 +59,16 @@ router.get(
       ]),
     ]);
 
-    res.json({
+    const payload = {
       success: true,
       data: reviews,
       meta: {
         total: stats[0]?.total || 0,
         avgRating: stats[0] ? Number(stats[0].avgRating.toFixed(1)) : 0,
       },
-    });
+    };
+    setCache(cacheKey, payload, 45_000);
+    res.json(payload);
   }),
 );
 

@@ -16,8 +16,21 @@ import { ReviewModel } from '../reviews/review.model.js';
 import { UserModel } from '../users/user.model.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { AppError } from '../../utils/appError.js';
+import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
 
 const router = Router();
+
+// Automatically clear public listing/category caches on any successful mutation
+router.use((req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateCachePrefix('listings:', 'categories:');
+      }
+    });
+  }
+  next();
+});
 
 async function attachSellerRatings<T extends { toObject?: () => Record<string, unknown>; sellerId?: unknown }>(
   items: T[],
@@ -91,6 +104,13 @@ const updateListingSchema = createListingSchema.partial();
 router.get(
   '/',
   asyncHandler(async (req: Request, res: Response) => {
+    const cacheKey = `listings:list:${req.originalUrl}`;
+    const cached = getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const {
       search,
       category,
@@ -188,7 +208,7 @@ router.get(
 
     const enrichedItems = await attachSellerRatings(items);
 
-    res.json({
+    const payload = {
       success: true,
       data: enrichedItems,
       meta: {
@@ -197,13 +217,22 @@ router.get(
         limit: limitNum,
         totalPages: Math.ceil(total / limitNum),
       },
-    });
+    };
+    setCache(cacheKey, payload, 25_000);
+    res.json(payload);
   }),
 );
 
 router.get(
   '/featured',
   asyncHandler(async (_req: Request, res: Response) => {
+    const cacheKey = 'listings:featured';
+    const cached = getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const items = await ListingModel.find({
       status: { $in: ['approved', 'active'] },
       isFeatured: true,
@@ -214,18 +243,27 @@ router.get(
       .limit(8);
 
     const enrichedItems = await attachSellerRatings(items);
-
-    res.json({ success: true, data: enrichedItems });
+    const payload = { success: true, data: enrichedItems };
+    setCache(cacheKey, payload, 25_000);
+    res.json(payload);
   }),
 );
 
 router.get(
   '/locations',
   asyncHandler(async (_req: Request, res: Response) => {
+    const cacheKey = 'listings:locations';
+    const cached = getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
     const locations = await ListingModel.distinct('location', {
       status: { $in: ['approved', 'active'] },
     });
-    res.json({ success: true, data: locations.sort() });
+    const payload = { success: true, data: locations.sort() };
+    setCache(cacheKey, payload, 60_000);
+    res.json(payload);
   }),
 );
 

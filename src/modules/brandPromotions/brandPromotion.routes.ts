@@ -8,6 +8,7 @@ import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/appError.js';
+import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { streamBrandPromoReceiptPdf } from '../orders/receipt.service.js';
 import { BrandPromoPlanKey, BrandPromotionModel } from './brandPromotion.model.js';
@@ -133,14 +134,16 @@ router.get('/plans', (_req: Request, res: Response) => {
 router.get(
   '/active',
   asyncHandler(async (_req: Request, res: Response) => {
+    const cacheKey = 'brand-promos:active';
+    const cached = getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const now = new Date();
 
-    // Flip any lapsed promotions cleanly in the background
-    await BrandPromotionModel.updateMany(
-      { status: 'active', expiresAt: { $lte: now } },
-      { $set: { status: 'expired' } },
-    );
-
+    // Filter strictly by expiresAt > now (zero slow write query on every homepage load!)
     const activePromos = await BrandPromotionModel.find({
       status: 'active',
       paymentStatus: 'paid',
@@ -188,7 +191,9 @@ router.get(
       });
     }
 
-    res.json({ success: true, data: items });
+    const payload = { success: true, data: items };
+    setCache(cacheKey, payload, 25_000);
+    res.json(payload);
   }),
 );
 
@@ -345,6 +350,7 @@ router.post(
     promo.startsAt = existingActive ? now : startsAt;
     promo.expiresAt = expiresAt;
     await promo.save();
+    invalidateCachePrefix('brand-promos:');
 
     await createNotification({
       userId: promo.sellerId,

@@ -6,8 +6,18 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { CategoryModel } from './category.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { AppError } from '../../utils/appError.js';
+import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
 
 const router = Router();
+
+router.use((req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) invalidateCachePrefix('categories:', 'listings:');
+    });
+  }
+  next();
+});
 
 const slugify = (text: string) =>
   text
@@ -30,6 +40,13 @@ router.get(
   '/',
   asyncHandler(async (req: Request, res: Response) => {
     const includeInactive = req.query.all === 'true';
+    const cacheKey = `categories:list:${includeInactive ? 'all' : 'active'}`;
+    const cached = getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const matchStage = includeInactive ? {} : { isActive: true };
 
     const categories = await CategoryModel.aggregate([
@@ -59,7 +76,9 @@ router.get(
       { $sort: { name: 1 } },
     ]);
 
-    res.json({ success: true, data: categories });
+    const payload = { success: true, data: categories };
+    setCache(cacheKey, payload, 45_000);
+    res.json(payload);
   }),
 );
 
