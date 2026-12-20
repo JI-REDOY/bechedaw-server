@@ -1,8 +1,12 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
 
+export type ConversationType = 'listing' | 'admin_seller';
+
 export interface IConversation extends Document {
   _id: Types.ObjectId;
-  listingId: Types.ObjectId;
+  type: ConversationType;
+  listingId?: Types.ObjectId | null;
+  sellerId?: Types.ObjectId | null;
   participants: Types.ObjectId[];
   lastMessage: string;
   lastMessageAt: Date;
@@ -22,7 +26,26 @@ export interface IMessage extends Document {
 
 const conversationSchema = new Schema<IConversation>(
   {
-    listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true, index: true },
+    type: {
+      type: String,
+      enum: ['listing', 'admin_seller'],
+      default: 'listing',
+      index: true,
+    },
+    listingId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Listing',
+      required: false,
+      default: null,
+      index: true,
+    },
+    sellerId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: false,
+      default: null,
+      index: true,
+    },
     participants: [{ type: Schema.Types.ObjectId, ref: 'User', required: true }],
     lastMessage: { type: String, default: '' },
     lastMessageAt: { type: Date, default: Date.now },
@@ -31,6 +54,7 @@ const conversationSchema = new Schema<IConversation>(
 );
 
 conversationSchema.index({ participants: 1, listingId: 1 });
+conversationSchema.index({ type: 1, sellerId: 1 });
 
 const messageSchema = new Schema<IMessage>(
   {
