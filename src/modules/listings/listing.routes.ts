@@ -19,6 +19,58 @@ import { AppError } from '../../utils/appError.js';
 
 const router = Router();
 
+async function attachSellerRatings<T extends { toObject?: () => Record<string, unknown>; sellerId?: unknown }>(
+  items: T[],
+): Promise<Array<Record<string, unknown>>> {
+  const sellerIds = Array.from(
+    new Set(
+      items
+        .map((item) => {
+          const seller = item.sellerId as { _id?: unknown } | string | null | undefined;
+          const id = seller && typeof seller === 'object' ? seller._id : seller;
+          return id ? String(id) : '';
+        })
+        .filter((id) => mongoose.Types.ObjectId.isValid(id)),
+    ),
+  ).map((id) => new mongoose.Types.ObjectId(id));
+
+  const ratingMap = new Map<string, { avgRating: number; reviewCount: number }>();
+  if (sellerIds.length > 0) {
+    const stats = await ReviewModel.aggregate<{
+      _id: mongoose.Types.ObjectId;
+      avgRating: number;
+      reviewCount: number;
+    }>([
+      { $match: { sellerId: { $in: sellerIds } } },
+      {
+        $group: {
+          _id: '$sellerId',
+          avgRating: { $avg: '$rating' },
+          reviewCount: { $sum: 1 },
+        },
+      },
+    ]);
+    for (const s of stats) {
+      ratingMap.set(String(s._id), {
+        avgRating: Math.round(s.avgRating * 10) / 10,
+        reviewCount: s.reviewCount,
+      });
+    }
+  }
+
+  return items.map((item) => {
+    const obj = typeof item.toObject === 'function' ? item.toObject() : (item as Record<string, unknown>);
+    const seller = obj.sellerId as { _id?: unknown } | string | null | undefined;
+    const sid = seller && typeof seller === 'object' ? String(seller._id || '') : String(seller || '');
+    const stat = ratingMap.get(sid);
+    return {
+      ...obj,
+      sellerRating: stat ? stat.avgRating : null,
+      sellerReviewCount: stat ? stat.reviewCount : 0,
+    };
+  });
+}
+
 const createListingSchema = z.object({
   title: z.string().min(4, 'Title must be at least 4 characters').max(140),
   description: z.string().min(15, 'Description must be at least 15 characters').max(3000),
@@ -134,9 +186,11 @@ router.get(
       ListingModel.countDocuments(filter),
     ]);
 
+    const enrichedItems = await attachSellerRatings(items);
+
     res.json({
       success: true,
-      data: items,
+      data: enrichedItems,
       meta: {
         total,
         page: pageNum,
@@ -159,7 +213,9 @@ router.get(
       .sort({ createdAt: -1 })
       .limit(8);
 
-    res.json({ success: true, data: items });
+    const enrichedItems = await attachSellerRatings(items);
+
+    res.json({ success: true, data: enrichedItems });
   }),
 );
 
