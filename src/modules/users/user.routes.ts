@@ -350,11 +350,15 @@ router.post(
       user.wishlist.push(listing._id);
     }
     await user.save();
+    invalidateAuthUserCache(user._id.toString());
 
     res.json({
       success: true,
       message: exists ? 'Removed from wishlist.' : 'Saved to wishlist.',
-      data: { saved: !exists, wishlist: user.wishlist },
+      data: {
+        saved: !exists,
+        wishlist: user.wishlist.map((id: mongoose.Types.ObjectId) => id.toString()),
+      },
     });
   }),
 );
