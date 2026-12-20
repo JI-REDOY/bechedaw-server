@@ -13,6 +13,7 @@ const router = Router();
 
 const chatSchema = z.object({
   message: z.string().min(1, 'Please enter a message').max(1000),
+  currentPath: z.string().max(200).optional(),
   history: z
     .array(
       z.object({
@@ -24,6 +25,203 @@ const chatSchema = z.object({
     .optional()
     .default([]),
 });
+
+interface AiSuggestedLink {
+  label: string;
+  href: string;
+}
+
+interface SiteRouteDef {
+  href: string;
+  labelEn: string;
+  labelBn: string;
+  keywords: RegExp;
+}
+
+const SITE_ROUTE_DEFS: SiteRouteDef[] = [
+  { href: '/dashboard/admin/support', labelEn: 'Support Inbox', labelBn: 'সাপোর্ট ইনবক্স', keywords: /admin\s*support|support\s*inbox|সাপোর্ট\s*ইনবক্স/i },
+  { href: '/dashboard/admin/transactions', labelEn: 'Admin Transactions', labelBn: 'অ্যাডমিন লেনদেন', keywords: /admin\s*transaction|transactions?\s*page|লেনদেন\s*পেজ/i },
+  { href: '/dashboard/admin/orders', labelEn: 'Manage Orders', labelBn: 'অর্ডার ম্যানেজমেন্ট', keywords: /admin\s*order|manage\s*order|refund\s*request/i },
+  { href: '/dashboard/admin/sellers', labelEn: 'Manage Sellers', labelBn: 'সেলার ম্যানেজমেন্ট', keywords: /admin\s*seller|manage\s*seller|seller\s*application/i },
+  { href: '/dashboard/admin/listings', labelEn: 'Manage Listings', labelBn: 'লিস্টিং ম্যানেজমেন্ট', keywords: /admin\s*listing|manage\s*listing/i },
+  { href: '/dashboard/admin/categories', labelEn: 'Manage Categories', labelBn: 'ক্যাটাগরি ম্যানেজমেন্ট', keywords: /admin\s*categor|manage\s*categor/i },
+  { href: '/dashboard/admin/reviews', labelEn: 'Manage Reviews', labelBn: 'রিভিউ ম্যানেজমেন্ট', keywords: /admin\s*review|manage\s*review/i },
+  { href: '/dashboard/admin/users', labelEn: 'Manage Users', labelBn: 'ইউজার ম্যানেজমেন্ট', keywords: /admin\s*user|manage\s*user|nid\s*request/i },
+  { href: '/dashboard/admin', labelEn: 'Admin Dashboard', labelBn: 'অ্যাডমিন ড্যাশবোর্ড', keywords: /admin\s*dashboard|admin\s*panel|অ্যাডমিন\s*ড্যাশবোর্ড|অ্যাডমিন\s*প্যানেল/i },
+
+  { href: '/dashboard/seller/listings/create', labelEn: 'Create Listing', labelBn: 'নতুন লিস্টিং তৈরি', keywords: /create\s*listing|post\s*(?:a\s*)?(?:listing|product|ad|item)|add\s*(?:a\s*)?(?:listing|product)|sell\s*(?:an?\s*)?item|নতুন\s*লিস্টিং|পোস্ট\s*কর|বিজ্ঞাপন\s*দাও/i },
+  { href: '/dashboard/seller/listings', labelEn: 'My Listings', labelBn: 'আমার লিস্টিং', keywords: /my\s*listing|seller\s*listing|আমার\s*লিস্টিং/i },
+  { href: '/dashboard/seller/sales', labelEn: 'My Sales', labelBn: 'আমার বিক্রি', keywords: /my\s*sales?|seller\s*sales?|sales?\s*page|আমার\s*বিক্রি|সেলস/i },
+  { href: '/dashboard/seller/purchases', labelEn: 'My Purchases', labelBn: 'আমার কেনাকাটা', keywords: /my\s*purchase|seller\s*purchase|আমার\s*কেনাকাটা/i },
+  { href: '/dashboard/seller/profile', labelEn: 'Seller Profile & NID', labelBn: 'সেলার প্রোফাইল ও NID', keywords: /seller\s*profile|shop\s*profile|store\s*setting|সেলার\s*প্রোফাইল/i },
+  { href: '/dashboard/seller', labelEn: 'Seller Dashboard', labelBn: 'সেলার ড্যাশবোর্ড', keywords: /seller\s*dashboard|seller\s*panel|সেলার\s*ড্যাশবোর্ড|সেলার\s*প্যানেল/i },
+
+  { href: '/dashboard/user/orders', labelEn: 'My Orders', labelBn: 'আমার অর্ডার', keywords: /my\s*orders?|order\s*history|orders?\s*page|আমার\s*অর্ডার|অর্ডার\s*পেজ|অর্ডারগুলো/i },
+  { href: '/dashboard/user/wishlist', labelEn: 'My Wishlist', labelBn: 'আমার উইশলিস্ট', keywords: /wishlist|saved\s*items?|favorites?|favourites?|উইশলিস্ট|সেভ\s*করা|পছন্দের\s*তালিকা/i },
+  { href: '/dashboard/user/reviews', labelEn: 'My Reviews', labelBn: 'আমার রিভিউ', keywords: /my\s*reviews?|আমার\s*রিভিউ/i },
+  { href: '/dashboard/user/support', labelEn: 'My Support Tickets', labelBn: 'আমার সাপোর্ট টিকেট', keywords: /my\s*tickets?|my\s*support|ticket\s*repl|আমার\s*টিকেট|রিপ্লাই\s*দেখ/i },
+  { href: '/dashboard/user/profile', labelEn: 'Profile & NID Verification', labelBn: 'প্রোফাইল ও NID ভেরিফিকেশন', keywords: /profile\s*setting|my\s*profile|nid\s*verif|verify\s*(?:my\s*)?(?:account|nid|identity)|account\s*setting|প্রোফাইল|ভেরিফিকেশন\s*পেজ|ভেরিফাই\s*কর/i },
+  { href: '/dashboard/user', labelEn: 'Buyer Dashboard', labelBn: 'বায়ার ড্যাশবোর্ড', keywords: /user\s*dashboard|buyer\s*dashboard|my\s*dashboard|dashboard\s*e|ড্যাশবোর্ড/i },
+
+  { href: '/dashboard/messages', labelEn: 'Live Messages', labelBn: 'লাইভ মেসেজ', keywords: /messages?\s*page|inbox|my\s*chats?|live\s*chat|মেসেজ\s*পেজ|ইনবক্স|চ্যাট\s*পেজ|মেসেজগুলো/i },
+  { href: '/become-seller', labelEn: 'Become a Seller', labelBn: 'সেলার হোন', keywords: /become\s*(?:a\s*)?seller|start\s*selling|seller\s*apply|apply\s*(?:for|as)\s*seller|সেলার\s*হতে|সেলার\s*আবেদন/i },
+  { href: '/contact', labelEn: 'Contact & Track Ticket', labelBn: 'যোগাযোগ ও টিকেট ট্র্যাক', keywords: /contact\s*(?:us|page)?|support\s*page|help\s*page|track\s*ticket|যোগাযোগ|সাপোর্ট\s*পেজ|টিকেট\s*ট্র্যাক/i },
+  { href: '/about', labelEn: 'About Us', labelBn: 'আমাদের সম্পর্কে', keywords: /about\s*(?:us|page|bechedaw)?|আমাদের\s*সম্পর্কে|অ্যাবাউট/i },
+  { href: '/terms', labelEn: 'Terms & Conditions', labelBn: 'শর্তাবলী', keywords: /terms|condition|policy|privacy|শর্তাবলী|নিয়মাবলী|পলিসি/i },
+  { href: '/categories', labelEn: 'All Categories', labelBn: 'সকল ক্যাটাগরি', keywords: /all\s*categor|categories\s*page|category\s*page|ক্যাটাগরি\s*পেজ|সব\s*ক্যাটাগরি/i },
+  { href: '/listings', labelEn: 'Browse Listings', labelBn: 'সব পণ্য দেখুন', keywords: /browse\s*(?:listings?|products?|page)?|all\s*listings?|all\s*products?|marketplace|ব্রাউজ|সব\s*পণ্য|লিস্টিং\s*পেজ/i },
+  { href: '/login', labelEn: 'Sign In', labelBn: 'লগইন পেজ', keywords: /log\s*in|sign\s*in|লগইন|সাইন\s*ইন/i },
+  { href: '/register', labelEn: 'Create Account', labelBn: 'রেজিস্টার পেজ', keywords: /register|sign\s*up|create\s*account|new\s*account|রেজিস্টার|সাইন\s*আপ|অ্যাকাউন্ট\s*খুল/i },
+  { href: '/', labelEn: 'Home Page', labelBn: 'হোম পেজ', keywords: /home\s*page|main\s*page|go\s*home|হোম\s*পেজ|মূল\s*পাতা|\bhome\b/i },
+];
+
+const STATIC_ROUTE_SET = new Set(SITE_ROUTE_DEFS.map((r) => r.href));
+
+const ROUTE_LABEL_BY_HREF = new Map(SITE_ROUTE_DEFS.map((r) => [r.href, r]));
+
+function validateInternalHref(
+  rawHref: string | null | undefined,
+  validCategorySlugs: Set<string>,
+  validListingIds: Set<string>,
+): string | null {
+  if (!rawHref || typeof rawHref !== 'string') return null;
+  const trimmed = rawHref.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+
+  const [basePath, queryString] = trimmed.split('?');
+  const normalizedBase = basePath.length > 1 ? basePath.replace(/\/+$/, '') : basePath;
+
+  if (STATIC_ROUTE_SET.has(normalizedBase)) {
+    if (queryString && normalizedBase === '/listings') {
+      return `/listings?${queryString.slice(0, 160)}`;
+    }
+    return normalizedBase;
+  }
+
+  const catMatch = normalizedBase.match(/^\/categories\/([a-z0-9-]+)$/i);
+  if (catMatch && validCategorySlugs.has(catMatch[1].toLowerCase())) {
+    return `/categories/${catMatch[1].toLowerCase()}`;
+  }
+
+  const listingMatch = normalizedBase.match(/^\/listings\/([a-f0-9]{24})$/i);
+  if (listingMatch && validListingIds.has(listingMatch[1])) {
+    return `/listings/${listingMatch[1]}`;
+  }
+
+  return null;
+}
+
+function getRouteLabel(href: string, bn: boolean, categories: { name: string; slug: string }[]): string {
+  const staticDef = ROUTE_LABEL_BY_HREF.get(href);
+  if (staticDef) return bn ? staticDef.labelBn : staticDef.labelEn;
+
+  const catMatch = href.match(/^\/categories\/([a-z0-9-]+)$/i);
+  if (catMatch) {
+    const cat = categories.find((c) => c.slug.toLowerCase() === catMatch[1].toLowerCase());
+    return cat ? (bn ? `${cat.name} বিভাগ` : `${cat.name}`) : bn ? 'ক্যাটাগরি' : 'Category';
+  }
+  if (href.startsWith('/listings?')) {
+    return bn ? 'ফিল্টার করা পণ্য দেখুন' : 'Browse filtered listings';
+  }
+  if (href.startsWith('/listings/')) {
+    return bn ? 'পণ্যের বিস্তারিত দেখুন' : 'View listing details';
+  }
+  return bn ? 'পেজ খুলুন' : 'Open page';
+}
+
+function isExplicitNavigateRequest(text: string): boolean {
+  const lower = text.toLowerCase();
+  // Pure link/info requests should show clickable link chips WITHOUT force-redirecting
+  const asksOnlyForLink = /\b(link\s*(?:dao|dew|din|please|plz)?|url|where\s+is|how\s+(?:to|do)|kivabe|kothay|koi\s+pabo)\b|লিংক|কোথায়|কিভাবে|কীভাবে/i.test(lower);
+  const explicitGo = /\b(take\s+me|go\s+to|navigate\s+to|bring\s+me|open\s+(?:the\s+)?|niye\s*j(?:ao|aw|an|a|abe|aba|en)|nia\s*j(?:ao|aw|an)|niye\s*cholo|chole\s*j(?:ao|ai|abo)|khol(?:o|en|un)|khu(?:lo|len|lun)|ja(?:bo|ite\s*chai|te\s*chai))\b|নিয়ে\s*(?:যাও|যান|চল|চলো)|খোল(?:ো|েন)|খুলুন|যাব(?:ো)?|যেতে\s*চাই/i.test(lower);
+  if (explicitGo) return true;
+  if (asksOnlyForLink) return false;
+  return false;
+}
+
+function detectRouteIntent(
+  message: string,
+  categories: { name: string; slug: string }[],
+  matchedListings: SafeListingForAI[],
+  currentPath?: string,
+): { suggestedLinks: AiSuggestedLink[]; navigateTo: string | null } {
+  const bn = detectBangla(message);
+  const lower = message.toLowerCase();
+  const explicitNav = isExplicitNavigateRequest(message);
+  const links: AiSuggestedLink[] = [];
+  const seen = new Set<string>();
+
+  const pushLink = (href: string, label?: string) => {
+    if (seen.has(href)) return;
+    seen.add(href);
+    links.push({ href, label: label || getRouteLabel(href, bn, categories) });
+  };
+
+  // 1. Check specific category navigation requests first (e.g. "electronics category e niye jao")
+  for (const cat of categories) {
+    const slugRx = new RegExp(`\\b${cat.slug.replace(/-/g, '[-\\s]?')}\\b`, 'i');
+    const nameRx = new RegExp(`\\b${cat.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (slugRx.test(lower) || nameRx.test(lower)) {
+      if (/categor|বিভাগ|page|পেজ|browse|দেখাও|নিয়ে|niye|go\s+to|take\s+me|open/i.test(lower)) {
+        pushLink(`/categories/${cat.slug}`, bn ? `${cat.name} বিভাগ` : `${cat.name}`);
+      }
+    }
+  }
+
+  // 2. Match exact static site routes (ordered from most specific to most general!)
+  for (const def of SITE_ROUTE_DEFS) {
+    if (def.keywords.test(message)) {
+      // Avoid matching generic "home" when user asks about "Home Appliances"
+      if (def.href === '/' && /home\s*appliance/i.test(lower)) continue;
+      pushLink(def.href, bn ? def.labelBn : def.labelEn);
+      if (links.length >= 3) break;
+    }
+  }
+
+  // 3. Add contextual links for FAQ keywords even if user didn't say "page"
+  if (/nid|verify|verification|seal|ভেরিফাই|এনআইডি/i.test(lower)) {
+    pushLink('/dashboard/user/profile', bn ? 'প্রোফাইল ও NID ভেরিফিকেশন' : 'Profile & NID Verification');
+    pushLink('/become-seller', bn ? 'সেলার আবেদন' : 'Become a Seller');
+  }
+  if (/ticket|track|support|contact|টিকেট|সাপোর্ট|যোগাযোগ/i.test(lower)) {
+    pushLink('/contact', bn ? 'যোগাযোগ ও টিকেট ট্র্যাক' : 'Contact & Track Ticket');
+    pushLink('/dashboard/user/support', bn ? 'আমার সাপোর্ট টিকেট' : 'My Support Tickets');
+  }
+  if (/receipt|pos|invoice|refund|order|রসিদ|রিফান্ড|অর্ডার/i.test(lower)) {
+    pushLink('/dashboard/user/orders', bn ? 'আমার অর্ডার ও রসিদ' : 'My Orders & Receipts');
+  }
+  if (/wishlist|price\s*drop|উইশলিস্ট/i.test(lower)) {
+    pushLink('/dashboard/user/wishlist', bn ? 'আমার উইশলিস্ট' : 'My Wishlist');
+  }
+  if (/chat|message|মেসেজ|চ্যাট/i.test(lower)) {
+    pushLink('/dashboard/messages', bn ? 'লাইভ মেসেজ' : 'Live Messages');
+  }
+  if (/sell|seller|listing|সেলার|বিক্রি/i.test(lower) && !seen.has('/become-seller')) {
+    pushLink('/become-seller', bn ? 'সেলার হোন' : 'Become a Seller');
+  }
+  if (matchedListings.length > 0 && links.length === 0 && !seen.has('/listings')) {
+    const { maxPrice, minPrice } = parseBudgetConstraint(message);
+    const params = new URLSearchParams();
+    if (maxPrice !== undefined && Number.isFinite(maxPrice)) params.set('maxPrice', String(maxPrice));
+    if (minPrice !== undefined && Number.isFinite(minPrice)) params.set('minPrice', String(minPrice));
+    const qs = params.toString();
+    pushLink(
+      qs ? `/listings?${qs}` : '/listings',
+      bn ? 'সব মিলানো পণ্য দেখুন' : 'Browse matching listings',
+    );
+  }
+
+  let navigateTo: string | null = null;
+  if (explicitNav && links.length > 0) {
+    const candidate = links[0].href;
+    // Don't re-navigate to the exact page the user is already viewing
+    if (!currentPath || candidate !== currentPath) {
+      navigateTo = candidate;
+    }
+  }
+
+  return { suggestedLinks: links.slice(0, 3), navigateTo };
+}
 
 interface SafeListingForAI {
   id: string;
@@ -123,6 +321,7 @@ function scoreListingRelevance(item: SafeListingForAI, query: string): number {
     'the', 'and', 'for', 'with', 'show', 'need', 'want', 'find', 'have', 'any',
     'under', 'below', 'over', 'above', 'bdt', 'taka', 'how', 'can', 'does', 'what',
     'where', 'when', 'are', 'you', 'please', 'give', 'tell', 'about', 'bechedaw',
+    'page', 'take', 'niye', 'jao', 'jaw', 'kholo', 'link', 'dao', 'dew', 'open',
   ]);
   const tokens = q.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !stopWords.has(w));
   const haystack = `${item.title} ${item.description} ${item.category} ${item.location} ${item.condition}`.toLowerCase();
@@ -309,7 +508,7 @@ router.post(
   '/chat',
   validateRequest(chatSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const { message, history } = req.body as z.infer<typeof chatSchema>;
+    const { message, history, currentPath } = req.body as z.infer<typeof chatSchema>;
 
     // Fetch ONLY safe, public, admin-approved marketplace data + live stats
     const [categories, rawListings, activeListingsCount, verifiedSellers, reviewStats] = await Promise.all([
@@ -354,29 +553,49 @@ router.post(
     });
 
     const listingById = new Map(safeListings.map((l) => [l.id, l]));
+    const validListingIds = new Set(safeListings.map((l) => l.id));
+    const validCategorySlugs = new Set(categories.map((c) => c.slug.toLowerCase()));
+    const bnUser = detectBangla(message);
 
     // Rank top 30 listings most relevant to the user's message
     const rankedListings = [...safeListings]
       .sort((a, b) => scoreListingRelevance(b, message) - scoreListingRelevance(a, message))
       .slice(0, 30);
 
-    const knowledgeBase = buildPlatformKnowledge(liveStats);
+    const matchedHeuristic = rankedListings
+      .filter((item) => scoreListingRelevance(item, message) >= 4)
+      .slice(0, 3);
+    const heuristicNav = detectRouteIntent(message, categories, matchedHeuristic, currentPath);
 
-    const systemPrompt = `You are "Bechedaw Assistant", the official, friendly, expert AI shopping & platform guide for Bechedaw.com.
+    const knowledgeBase = buildPlatformKnowledge(liveStats);
+    const allowedRoutesList = SITE_ROUTE_DEFS.map((r) => `${r.href} (${r.labelEn})`).join(', ');
+
+    const systemPrompt = `You are "Bechedaw Assistant", the official, friendly, expert AI shopping, platform guide & navigation copilot for Bechedaw.com.
 
 ${knowledgeBase}
 
+USER CURRENT PAGE: ${currentPath || '/'}
+ALLOWED_NAV_ROUTES: ${allowedRoutesList}
+Also allowed: /categories/<exact_category_slug>, /listings/<exact_listing_id>, and /listings?search=...&maxPrice=...&location=...
+
 STRICT RESPONSE RULES:
-1. MATCH THE USER'S LANGUAGE: If they write in Bangla (বাংলা), reply in natural Bangla. If they write in Banglish (Bengali in English letters), reply in clear friendly Banglish. If they write in English, reply in English.
-2. NEVER invent, fabricate, or hallucinate listings, prices, locations, stock, or fake credentials/API keys.
+1. MATCH THE USER'S SCRIPT & LANGUAGE: If they typed Bengali Unicode script (বাংলা), reply in Bangla script. If they typed Banglish in English/Latin letters (like "niye jao", "link dao", "kivabe korbo"), reply in English/Latin letters (friendly Banglish or English) — do NOT switch to Bengali script! If they typed English, reply in English.
+2. NEVER invent, fabricate, or hallucinate listings, prices, locations, stock, URLs, or fake credentials/API keys.
 3. ONLY recommend listings whose exact "id" exists in LIVE_LISTINGS below.
-4. For general platform questions (how to pay, NID verification, POS/PDF receipts, becoming a seller, tracking a support ticket, refunds, live chat, wishlist price drops, site pages, live stats), answer accurately using the knowledge above — and leave recommendedListingIds empty [] unless the user also asked for products!
-5. Be concise, warm, and scannable (2-4 short sentences max). Mention exact prices with BDT / ৳ when referencing products.
-6. ALWAYS return valid JSON matching this exact schema (no markdown fences):
+4. ALWAYS include 1-3 helpful clickable "suggestedLinks" (label + exact internal href from ALLOWED_NAV_ROUTES or valid category/listing routes) whenever a page link is relevant!
+5. NAVIGATION ("navigateTo"):
+   - Set "navigateTo" to the EXACT internal href ONLY when the user explicitly asks to go to, take them to, open, or visit a page (examples: "take me to contact page", "contact page e niye jao", "go to my orders", "browse page kholo", "login page e jabo", "অর্ডার পেজে নিয়ে যাও").
+   - If they only ask for a link or information ("give me the link", "how does NID work?", "where is wishlist?"), set "navigateTo": null and provide the clickable "suggestedLinks" buttons instead!
+   - If USER CURRENT PAGE already equals the destination (${currentPath || '/'}), set "navigateTo": null and kindly say you're already on that page (never say "taking you there now").
+6. For general platform questions, leave recommendedListingIds empty [] unless the user also asked for products.
+7. Be concise, warm, and scannable (2-3 short sentences max). When navigating, confirm briefly (e.g., "Sure, taking you to My Orders now!" / "অবশ্যই, আপনাকে Contact পেজে নিয়ে যাচ্ছি!").
+8. ALWAYS return valid JSON matching this exact schema (no markdown fences):
 {
   "reply": "Your helpful answer in plain text",
-  "recommendedListingIds": ["exact_id_1", "exact_id_2"],
-  "suggestedCategories": ["Electronics"]
+  "recommendedListingIds": ["exact_id_1"],
+  "suggestedCategories": ["Electronics"],
+  "suggestedLinks": [{ "label": "Contact & Support", "href": "/contact" }],
+  "navigateTo": "/contact"
 }
 
 AVAILABLE_CATEGORIES:
@@ -413,6 +632,8 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
           reply?: string;
           recommendedListingIds?: string[];
           suggestedCategories?: string[];
+          suggestedLinks?: Array<{ label?: string; href?: string }>;
+          navigateTo?: string | null;
         };
 
         // Strictly validate recommended IDs against real MongoDB listings (zero hallucination guarantee)
@@ -420,6 +641,50 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
           .map((id) => listingById.get(String(id)))
           .filter((item): item is SafeListingForAI => Boolean(item))
           .slice(0, 4);
+
+        // Strictly validate internal links against allowlist (zero open redirects / fake routes)
+        const verifiedLinks: AiSuggestedLink[] = [];
+        const seenLinks = new Set<string>();
+        for (const link of Array.isArray(parsed.suggestedLinks) ? parsed.suggestedLinks : []) {
+          const safeHref = validateInternalHref(link?.href, validCategorySlugs, validListingIds);
+          if (!safeHref || seenLinks.has(safeHref)) continue;
+          seenLinks.add(safeHref);
+          verifiedLinks.push({
+            href: safeHref,
+            label:
+              (typeof link?.label === 'string' && link.label.trim().slice(0, 48)) ||
+              getRouteLabel(safeHref, bnUser, categories),
+          });
+          if (verifiedLinks.length >= 3) break;
+        }
+        // Supplement with heuristic contextual links if Gemini returned none
+        for (const hl of heuristicNav.suggestedLinks) {
+          if (verifiedLinks.length >= 3) break;
+          if (!seenLinks.has(hl.href)) {
+            seenLinks.add(hl.href);
+            verifiedLinks.push(hl);
+          }
+        }
+
+        // Validate navigateTo strictly — honor explicit navigation intent reliably
+        let safeNavigateTo = validateInternalHref(
+          parsed.navigateTo,
+          validCategorySlugs,
+          validListingIds,
+        );
+        if (!safeNavigateTo && isExplicitNavigateRequest(message)) {
+          safeNavigateTo = heuristicNav.navigateTo || (verifiedLinks[0]?.href ?? null);
+        }
+        if (safeNavigateTo && currentPath && safeNavigateTo === currentPath) {
+          safeNavigateTo = null;
+        }
+        // Make sure the navigateTo target is also present as a clickable link chip
+        if (safeNavigateTo && !seenLinks.has(safeNavigateTo)) {
+          verifiedLinks.unshift({
+            href: safeNavigateTo,
+            label: getRouteLabel(safeNavigateTo, bnUser, categories),
+          });
+        }
 
         return res.status(200).json({
           success: true,
@@ -431,6 +696,11 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
             suggestedCategories: Array.isArray(parsed.suggestedCategories)
               ? parsed.suggestedCategories.slice(0, 4)
               : [],
+            suggestedLinks: verifiedLinks.slice(0, 3),
+            navigateTo: safeNavigateTo,
+            navigateLabel: safeNavigateTo
+              ? getRouteLabel(safeNavigateTo, bnUser, categories)
+              : null,
             poweredBy: 'gemini',
           },
         });
@@ -440,15 +710,23 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
     }
 
     // Graceful bilingual deterministic fallback grounded strictly in live DB + site knowledge
-    const matched = rankedListings.filter((item) => scoreListingRelevance(item, message) > 0).slice(0, 3);
-    const fallbackReply = buildSmartFallbackReply(message, matched, categories, liveStats);
+    const fallbackReply = heuristicNav.navigateTo
+      ? bnUser
+        ? `অবশ্যই! আপনাকে ${getRouteLabel(heuristicNav.navigateTo, true, categories)} পেজে নিয়ে যাচ্ছি। নিচের লিংকেও ক্লিক করতে পারেন।`
+        : `Sure! Taking you to ${getRouteLabel(heuristicNav.navigateTo, false, categories)} now. You can also tap the button below anytime.`
+      : buildSmartFallbackReply(message, matchedHeuristic, categories, liveStats);
 
     return res.status(200).json({
       success: true,
       data: {
         reply: fallbackReply,
-        recommendations: matched,
+        recommendations: matchedHeuristic,
         suggestedCategories: categories.slice(0, 4).map((c) => c.name),
+        suggestedLinks: heuristicNav.suggestedLinks,
+        navigateTo: heuristicNav.navigateTo,
+        navigateLabel: heuristicNav.navigateTo
+          ? getRouteLabel(heuristicNav.navigateTo, bnUser, categories)
+          : null,
         poweredBy: 'marketplace-search',
       },
     });
