@@ -89,7 +89,15 @@ function createAuthInstance(db: Db, client: MongoClient) {
       expiresIn: 60 * 60 * 24 * 7, // 7 days
       updateAge: 60 * 60 * 24, // refresh daily
     },
+    account: {
+      storeStateStrategy: 'database',
+      skipStateCookieCheck: isProd,
+    },
+    onAPIError: {
+      errorURL: `${env.CLIENT_URL}/login`,
+    },
     advanced: {
+      useSecureCookies: isProd,
       defaultCookieAttributes: {
         sameSite: isProd ? 'none' : 'lax',
         secure: isProd,
