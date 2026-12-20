@@ -64,6 +64,7 @@ const SITE_ROUTE_DEFS: SiteRouteDef[] = [
   { href: '/dashboard/user', labelEn: 'Buyer Dashboard', labelBn: 'বায়ার ড্যাশবোর্ড', keywords: /user\s*dashboard|buyer\s*dashboard|my\s*dashboard|dashboard\s*e|ড্যাশবোর্ড/i },
 
   { href: '/dashboard/messages', labelEn: 'Live Messages', labelBn: 'লাইভ মেসেজ', keywords: /messages?\s*page|inbox|my\s*chats?|live\s*chat|মেসেজ\s*পেজ|ইনবক্স|চ্যাট\s*পেজ|মেসেজগুলো/i },
+  { href: '/promote', labelEn: 'Promote Your Brand', labelBn: 'ব্র্যান্ড প্রমোট করুন', keywords: /promote|brand\s*marquee|marquee|brand\s*subscription|ব্র্যান্ড\s*প্রমোট|মার্কি|প্রমোশন/i },
   { href: '/become-seller', labelEn: 'Become a Seller', labelBn: 'সেলার হোন', keywords: /become\s*(?:a\s*)?seller|start\s*selling|seller\s*apply|apply\s*(?:for|as)\s*seller|সেলার\s*হতে|সেলার\s*আবেদন/i },
   { href: '/contact', labelEn: 'Contact & Track Ticket', labelBn: 'যোগাযোগ ও টিকেট ট্র্যাক', keywords: /contact\s*(?:us|page)?|support\s*page|help\s*page|track\s*ticket|যোগাযোগ|সাপোর্ট\s*পেজ|টিকেট\s*ট্র্যাক/i },
   { href: '/about', labelEn: 'About Us', labelBn: 'আমাদের সম্পর্কে', keywords: /about\s*(?:us|page|bechedaw)?|আমাদের\s*সম্পর্কে|অ্যাবাউট/i },
@@ -367,6 +368,7 @@ SITE PAGES & NAVIGATION (mention exact paths only when helpful):
 - Terms (/terms) — Marketplace terms and buyer/seller guidelines.
 - Auth (/login, /register) — BetterAuth with Email/Password (6+ chars, at least 1 uppercase & 1 lowercase) + Google social login. During registration, users choose "Buy" (active immediately) or "Sell" (seller account starts as pending until admin approves).
 - Become a Seller (/become-seller or /dashboard/user/become-seller) — Existing buyers apply with business name, description, and NID/document upload. Once approved, auto-redirects to /dashboard/seller.
+- Promote Your Brand (/promote) — Approved sellers buy 1-day (৳199), 7-day (৳799), or 30-day (৳2,499) homepage marquee brand promotion subscriptions via embedded Stripe checkout. Clicking a promoted brand in the homepage marquee opens that seller's public shop page (/users/<sellerId>) with all their listings.
 - Public Profiles (/users/<id>) — Displays member/seller stats, active listings, reviews, and the official Gold Verified Seal if NID-verified.
 
 HOW KEY FEATURES WORK:
