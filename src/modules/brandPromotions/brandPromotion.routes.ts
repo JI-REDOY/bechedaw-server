@@ -194,6 +194,7 @@ router.get(
 /** Approved Seller: list own brand promotion subscriptions */
 router.get(
   '/mine',
+  requireAuth,
   requireApprovedSeller,
   asyncHandler(async (req: Request, res: Response) => {
     const now = new Date();
@@ -217,6 +218,7 @@ router.get(
 /** Approved Seller: create server-validated Stripe PaymentIntent for a promotion plan */
 router.post(
   '/create-payment-intent',
+  requireAuth,
   requireApprovedSeller,
   validateRequest(createIntentSchema),
   asyncHandler(async (req: Request, res: Response) => {
@@ -281,6 +283,7 @@ router.post(
 /** Approved Seller: verify Stripe PaymentIntent server-side and activate marquee placement */
 router.post(
   '/confirm-intent',
+  requireAuth,
   requireApprovedSeller,
   validateRequest(confirmIntentSchema),
   asyncHandler(async (req: Request, res: Response) => {
