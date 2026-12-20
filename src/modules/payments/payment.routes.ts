@@ -434,7 +434,12 @@ router.post(
       value_a: order._id.toString(),
     };
 
-    const apiResponse = (await sslcz.init(payload)) as {
+    const apiResponse = (await Promise.race([
+      sslcz.init(payload),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('SSLCommerz gateway timed out')), 7000),
+      ),
+    ])) as {
       GatewayPageURL?: string;
       status?: string;
       failedreason?: string;

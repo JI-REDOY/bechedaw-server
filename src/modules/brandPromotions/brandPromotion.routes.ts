@@ -118,6 +118,52 @@ const confirmIntentSchema = z.object({
   paymentIntentId: z.string().min(4),
 });
 
+const sslDemoConfirmSchema = z.object({
+  promotionId: z.string().refine((v) => mongoose.Types.ObjectId.isValid(v), 'Invalid promotionId'),
+  transactionId: z.string().min(4),
+  channel: z.string().max(32).optional(),
+  accountRef: z.string().max(40).optional(),
+  action: z.enum(['success', 'fail']).optional(),
+});
+
+async function activateBrandPromotion(
+  promo: InstanceType<typeof BrandPromotionModel>,
+  paymentRef: string,
+) {
+  const now = new Date();
+  const existingActive = await BrandPromotionModel.findOne({
+    _id: { $ne: promo._id },
+    sellerId: promo.sellerId,
+    status: 'active',
+    paymentStatus: 'paid',
+    expiresAt: { $gt: now },
+  })
+    .sort({ expiresAt: -1 })
+    .lean<{ expiresAt?: Date | null } | null>();
+
+  const startsAt = existingActive?.expiresAt ? new Date(existingActive.expiresAt) : now;
+  const expiresAt = new Date(startsAt.getTime() + promo.durationDays * 24 * 60 * 60 * 1000);
+
+  promo.status = 'active';
+  promo.paymentStatus = 'paid';
+  promo.stripePaymentIntentId = paymentRef;
+  promo.startsAt = existingActive ? now : startsAt;
+  promo.expiresAt = expiresAt;
+  await promo.save();
+  invalidateCachePrefix('brand-promos:');
+
+  await createNotification({
+    userId: promo.sellerId,
+    type: 'payment_success',
+    title: 'Brand Promotion Active!',
+    message: `"${promo.brandName}" is now live on the homepage marquee for ${promo.durationDays} day(s) until ${expiresAt.toLocaleDateString('en-GB')} (TXN: ${promo.transactionId}).`,
+    link: '/promote',
+    sendEmail: true,
+  });
+
+  return promo;
+}
+
 function generatePromoTxnId() {
   return `BCHD-PRM-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
@@ -329,42 +375,108 @@ router.post(
       throw new AppError(400, 'Verified amount is less than the subscription price.');
     }
 
-    // Stack duration cleanly if seller already has an active running brand promo
-    const now = new Date();
-    const existingActive = await BrandPromotionModel.findOne({
-      _id: { $ne: promo._id },
-      sellerId: promo.sellerId,
-      status: 'active',
-      paymentStatus: 'paid',
-      expiresAt: { $gt: now },
-    })
-      .sort({ expiresAt: -1 })
-      .lean<{ expiresAt?: Date | null } | null>();
-
-    const startsAt = existingActive?.expiresAt ? new Date(existingActive.expiresAt) : now;
-    const expiresAt = new Date(startsAt.getTime() + promo.durationDays * 24 * 60 * 60 * 1000);
-
-    promo.status = 'active';
-    promo.paymentStatus = 'paid';
-    promo.stripePaymentIntentId = intent.id;
-    promo.startsAt = existingActive ? now : startsAt;
-    promo.expiresAt = expiresAt;
-    await promo.save();
-    invalidateCachePrefix('brand-promos:');
-
-    await createNotification({
-      userId: promo.sellerId,
-      type: 'payment_success',
-      title: 'Brand Promotion Active!',
-      message: `"${promo.brandName}" is now live on the homepage marquee for ${promo.durationDays} day(s) until ${expiresAt.toLocaleDateString('en-GB')} (TXN: ${promo.transactionId}).`,
-      link: '/promote',
-      sendEmail: true,
-    });
+    await activateBrandPromotion(promo, intent.id);
 
     res.status(200).json({
       success: true,
       data: promo,
       alreadyProcessed: false,
+    });
+  }),
+);
+
+/** Approved Seller: start custom in-app SSLCommerz Sandbox Demo payment for a brand promotion */
+router.post(
+  '/sslcommerz/demo-init',
+  requireAuth,
+  requireApprovedSeller,
+  validateRequest(createIntentSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { planKey, brandName } = req.body as z.infer<typeof createIntentSchema>;
+    const plan = BRAND_PROMO_PLANS[planKey];
+    const resolvedBrand =
+      brandName?.trim() || req.user!.businessName?.trim() || req.user!.name || 'My Brand';
+    const transactionId = generatePromoTxnId().replace('BCHD-PRM-', 'BCHD-PRM-SSL-');
+
+    const promo = await BrandPromotionModel.create({
+      sellerId: req.user!._id,
+      brandName: resolvedBrand,
+      planKey: plan.key,
+      durationDays: plan.durationDays,
+      amount: plan.amount, // Strictly server-derived!
+      status: 'pending',
+      paymentStatus: 'unpaid',
+      transactionId,
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        promotionId: promo._id.toString(),
+        transactionId,
+        amount: plan.amount,
+        durationDays: plan.durationDays,
+        planKey: plan.key,
+        brandName: resolvedBrand,
+        customerPhone: req.user!.phone || '',
+      },
+    });
+  }),
+);
+
+/** Approved Seller: verify custom in-app SSLCommerz Sandbox Demo payment and activate marquee placement */
+router.post(
+  '/sslcommerz/demo-confirm',
+  requireAuth,
+  requireApprovedSeller,
+  validateRequest(sslDemoConfirmSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { promotionId, transactionId, channel = 'bkash', action = 'success' } =
+      req.body as z.infer<typeof sslDemoConfirmSchema>;
+
+    const promo = await BrandPromotionModel.findById(promotionId);
+    if (!promo) throw new AppError(404, 'Promotion record not found.');
+
+    if (promo.sellerId.toString() !== req.user!._id.toString() && req.user!.role !== 'admin') {
+      throw new AppError(403, 'Forbidden: Cannot verify another seller’s promotion.');
+    }
+
+    if (promo.paymentStatus === 'paid' && promo.status === 'active') {
+      return res.json({
+        success: true,
+        data: {
+          promotionId: promo._id.toString(),
+          transactionId: promo.transactionId,
+          alreadyProcessed: true,
+        },
+      });
+    }
+
+    if (action === 'fail') {
+      promo.status = 'failed';
+      promo.paymentStatus = 'unpaid';
+      await promo.save();
+      return res.status(200).json({
+        success: false,
+        status: 'failed',
+        message: 'Simulated SSLCommerz payment failure.',
+      });
+    }
+
+    await activateBrandPromotion(
+      promo,
+      `sslcz_demo_${channel}_${transactionId.slice(-10)}`,
+    );
+
+    res.status(200).json({
+      success: true,
+      message: 'SSLCommerz sandbox payment verified and brand promotion activated!',
+      data: {
+        promotionId: promo._id.toString(),
+        transactionId: promo.transactionId,
+        amount: promo.amount,
+        alreadyProcessed: false,
+      },
     });
   }),
 );
