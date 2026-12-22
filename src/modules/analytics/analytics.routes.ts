@@ -681,10 +681,12 @@ router.post(
       hour12: true,
     });
 
+    const liveBaseUrl = env.CLIENT_URL.replace(/\/+$/, '');
+    const visitedUrl = `${liveBaseUrl}${safePath}`;
     const lines = [
-      '🟢 <b>New Visitor on Bechedaw.com</b>',
+      `🟢 <b>New Visitor on</b> <a href="${escapeHtml(liveBaseUrl)}">${escapeHtml(liveBaseUrl)}</a>`,
       '',
-      `📄 <b>Page:</b> <code>${escapeHtml(safePath)}</code>`,
+      `📄 <b>Page:</b> <a href="${escapeHtml(visitedUrl)}">${escapeHtml(safePath)}</a>`,
       `🔗 <b>Source:</b> ${escapeHtml(sourceHost)}`,
       `📱 <b>Device:</b> ${escapeHtml(deviceLabel)}${screen ? ` (${escapeHtml(screen)})` : ''}`,
       `🌐 <b>Lang / Theme:</b> ${escapeHtml(lang.toUpperCase())} · ${escapeHtml(theme)}`,
