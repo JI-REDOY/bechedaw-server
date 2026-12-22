@@ -1,10 +1,14 @@
 import { Request, Response, Router } from 'express';
+import { z } from 'zod';
 import {
   requireApprovedSeller,
   requireAuth,
   requireRole,
 } from '../../middlewares/auth.middleware.js';
+import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { env } from '../../config/env.js';
+import { createRateLimiter, escapeHtml } from '../../utils/security.js';
 import { UserModel } from '../users/user.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { OrderModel } from '../orders/order.model.js';
@@ -556,6 +560,159 @@ router.get(
         topSellers: topSellersAgg,
       },
     });
+  }),
+);
+
+// ================= 4. PUBLIC TELEGRAM VISITOR ALERT (ANTI-SPAM) =================
+
+const visitSchema = z.object({
+  path: z.string().max(240).optional().default('/'),
+  referrer: z.string().max(300).optional().default(''),
+  lang: z.string().max(12).optional().default('en'),
+  theme: z.string().max(12).optional().default('light'),
+  screen: z.string().max(30).optional().default(''),
+});
+
+const BOT_UA_REGEX =
+  /bot|crawler|spider|uptimerobot|pingdom|statuscake|health|curl|wget|python|axios|node-fetch|headless|lighthouse|gtmetrix|slurp|facebookexternalhit|whatsapp|telegrambot|slackbot|discordbot|preview|vercel/i;
+
+const visitRateLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 10 });
+const recentVisitorIps = new Map<string, number>();
+const VISIT_DEDUPE_MS = 10 * 60_000;
+
+function parseDeviceSummary(ua: string): string {
+  const isTablet = /ipad|tablet|playbook|silk/i.test(ua);
+  const isMobile = !isTablet && /mobi|android|iphone|ipod|blackberry|opera mini/i.test(ua);
+  const device = isTablet ? 'Tablet' : isMobile ? 'Mobile' : 'Desktop';
+
+  const browser = /edg\//i.test(ua)
+    ? 'Edge'
+    : /opr\/|opera/i.test(ua)
+      ? 'Opera'
+      : /chrome|crios/i.test(ua)
+        ? 'Chrome'
+        : /safari/i.test(ua) && !/chrome|crios/i.test(ua)
+          ? 'Safari'
+          : /firefox|fxios/i.test(ua)
+            ? 'Firefox'
+            : 'Browser';
+
+  const os = /windows/i.test(ua)
+    ? 'Windows'
+    : /iphone|ipad|ipod/i.test(ua)
+      ? 'iOS'
+      : /android/i.test(ua)
+        ? 'Android'
+        : /mac os x|macintosh/i.test(ua)
+          ? 'macOS'
+          : /linux/i.test(ua)
+            ? 'Linux'
+            : '';
+
+  return os ? `${device} · ${browser} (${os})` : `${device} · ${browser}`;
+}
+
+function formatReferrerHost(rawRef: string): string {
+  if (!rawRef || !rawRef.trim()) return 'Direct';
+  try {
+    const parsed = new URL(rawRef);
+    return parsed.hostname.replace(/^www\./, '');
+  } catch {
+    return 'Direct';
+  }
+}
+
+router.post(
+  '/visit',
+  validateRequest(visitSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const botToken = env.TELEGRAM_BOT_TOKEN.trim();
+    const chatId = env.TELEGRAM_CHAT_ID.trim();
+    if (!botToken || !chatId) {
+      res.status(200).json({ success: true, skipped: 'not_configured' });
+      return;
+    }
+
+    const ua = String(req.headers['user-agent'] || '');
+    if (!ua || BOT_UA_REGEX.test(ua)) {
+      res.status(200).json({ success: true, skipped: 'bot' });
+      return;
+    }
+
+    const clientIp =
+      String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim() ||
+      req.ip ||
+      'unknown';
+
+    if (visitRateLimiter(clientIp)) {
+      res.status(200).json({ success: true, skipped: 'rate_limited' });
+      return;
+    }
+
+    const now = Date.now();
+    // Prune stale dedupe entries so memory stays bounded
+    if (recentVisitorIps.size > 500) {
+      for (const [ip, ts] of recentVisitorIps.entries()) {
+        if (now - ts > VISIT_DEDUPE_MS) recentVisitorIps.delete(ip);
+      }
+    }
+    const lastSeen = recentVisitorIps.get(clientIp);
+    if (lastSeen && now - lastSeen < VISIT_DEDUPE_MS) {
+      res.status(200).json({ success: true, skipped: 'deduped' });
+      return;
+    }
+    recentVisitorIps.set(clientIp, now);
+
+    const { path, referrer, lang, theme, screen } = req.body as z.infer<typeof visitSchema>;
+    const safePath = path.startsWith('/') ? path : '/';
+    const sourceHost = formatReferrerHost(referrer);
+    const deviceLabel = parseDeviceSummary(ua);
+    const cityHeader = String(req.headers['x-vercel-ip-city'] || req.headers['cf-ipcity'] || '').trim();
+    const countryHeader = String(
+      req.headers['x-vercel-ip-country'] || req.headers['cf-ipcountry'] || '',
+    ).trim();
+    const region = [cityHeader, countryHeader].filter(Boolean).join(', ') || 'Unknown';
+    const dhakaTime = new Date(now).toLocaleString('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    const lines = [
+      '🟢 <b>New Visitor on Bechedaw.com</b>',
+      '',
+      `📄 <b>Page:</b> <code>${escapeHtml(safePath)}</code>`,
+      `🔗 <b>Source:</b> ${escapeHtml(sourceHost)}`,
+      `📱 <b>Device:</b> ${escapeHtml(deviceLabel)}${screen ? ` (${escapeHtml(screen)})` : ''}`,
+      `🌐 <b>Lang / Theme:</b> ${escapeHtml(lang.toUpperCase())} · ${escapeHtml(theme)}`,
+      `📍 <b>Region:</b> ${escapeHtml(region)}`,
+      `🕐 <b>Time:</b> ${escapeHtml(dhakaTime)} (BST)`,
+    ];
+
+    try {
+      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: lines.join('\n'),
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      });
+      if (!tgRes.ok) {
+        console.error('[Telegram Visit Alert] Failed with status:', tgRes.status);
+      }
+    } catch {
+      // Never fail client requests if Telegram is temporarily unreachable
+      console.error('[Telegram Visit Alert] Network error while sending alert.');
+    }
+
+    res.status(200).json({ success: true, notified: true });
   }),
 );
 
