@@ -578,7 +578,7 @@ const BOT_UA_REGEX =
 
 const visitRateLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 10 });
 const recentVisitorIps = new Map<string, number>();
-const VISIT_DEDUPE_MS = 10 * 60_000;
+const VISIT_DEDUPE_MS = 5 * 60_000;
 
 function parseDeviceSummary(ua: string): string {
   const isTablet = /ipad|tablet|playbook|silk/i.test(ua);
@@ -627,7 +627,7 @@ router.post(
   validateRequest(visitSchema),
   asyncHandler(async (req: Request, res: Response) => {
     const botToken = env.TELEGRAM_BOT_TOKEN.trim();
-    const chatId = env.TELEGRAM_CHAT_ID.trim();
+    const chatId = env.TELEGRAM_CHAT_ID.trim().replace(/^id\s*:\s*/i, '');
     if (!botToken || !chatId) {
       res.status(200).json({ success: true, skipped: 'not_configured' });
       return;
@@ -661,7 +661,6 @@ router.post(
       res.status(200).json({ success: true, skipped: 'deduped' });
       return;
     }
-    recentVisitorIps.set(clientIp, now);
 
     const { path, referrer, lang, theme, screen } = req.body as z.infer<typeof visitSchema>;
     const safePath = path.startsWith('/') ? path : '/';
@@ -693,6 +692,8 @@ router.post(
       `🕐 <b>Time:</b> ${escapeHtml(dhakaTime)} (BST)`,
     ];
 
+    let sent = false;
+    let tgStatus = 0;
     try {
       const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
@@ -704,15 +705,30 @@ router.post(
           disable_web_page_preview: true,
         }),
       });
-      if (!tgRes.ok) {
-        console.error('[Telegram Visit Alert] Failed with status:', tgRes.status);
+      tgStatus = tgRes.status;
+      if (tgRes.ok) {
+        sent = true;
+        recentVisitorIps.set(clientIp, now);
+      } else {
+        const errBody = (await tgRes.json().catch(() => ({}))) as { description?: string };
+        console.error(
+          '[Telegram Visit Alert] Failed:',
+          tgRes.status,
+          errBody.description || 'Unknown Telegram error',
+        );
       }
-    } catch {
-      // Never fail client requests if Telegram is temporarily unreachable
-      console.error('[Telegram Visit Alert] Network error while sending alert.');
+    } catch (err) {
+      console.error(
+        '[Telegram Visit Alert] Network error:',
+        err instanceof Error ? err.message : 'unknown',
+      );
     }
 
-    res.status(200).json({ success: true, notified: true });
+    res.status(200).json({
+      success: true,
+      notified: sent,
+      ...(sent ? {} : { telegramStatus: tgStatus }),
+    });
   }),
 );
 
