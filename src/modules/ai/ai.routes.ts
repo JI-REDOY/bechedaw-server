@@ -228,6 +228,8 @@ interface SafeListingForAI {
   id: string;
   title: string;
   price: number;
+  previousPrice?: number;
+  discountPct?: number;
   condition: string;
   location: string;
   category: string;
@@ -236,6 +238,10 @@ interface SafeListingForAI {
   image: string;
   isFeatured: boolean;
   views: number;
+  sellerName?: string;
+  sellerVerified?: boolean;
+  sellerRating?: number | null;
+  sellerReviewCount?: number;
 }
 
 const BANGLA_DIGITS: Record<string, string> = {
@@ -252,23 +258,74 @@ const BANGLA_DIGITS: Record<string, string> = {
 };
 
 const BANGLA_KEYWORDS: [RegExp, string][] = [
-  [/আইফোন|iphone/i, 'iphone'],
-  [/ল্যাপটপ|ম্যাকবুক/i, 'laptop macbook'],
-  [/ফোন|মোবাইল/i, 'phone'],
-  [/ক্যামেরা|সনি/i, 'camera sony'],
-  [/টেবিল|ডেস্ক/i, 'desk table'],
-  [/চেয়ার/i, 'chair'],
-  [/বই/i, 'books'],
-  [/সাইকেল|বাইক/i, 'cycle bike bicycle'],
-  [/গিটার|বাদ্যযন্ত্র/i, 'guitar'],
-  [/কফি/i, 'coffee'],
-  [/হেডফোন/i, 'headphone'],
-  [/ঢাকা|ঢাকায়/i, 'dhaka'],
-  [/চট্টগ্রাম/i, 'chattogram'],
-  [/সিলেট/i, 'sylhet'],
-  [/রাজশাহী/i, 'rajshahi'],
-  [/খুলনা/i, 'khulna'],
+  [/আইফোন|iphone|aifone/i, 'iphone apple phone'],
+  [/স্যামসাং|samsung|galaxy/i, 'samsung galaxy phone'],
+  [/পিক্সেল|pixel/i, 'google pixel phone'],
+  [/ল্যাপটপ|ম্যাকবুক|thinkpad|macbook|laptop/i, 'laptop macbook thinkpad'],
+  [/ফোন|মোবাইল|smartphone|mobile/i, 'phone mobile smartphone'],
+  [/ক্যামেরা|সনি|dslr|sony/i, 'camera sony'],
+  [/ঘড়ি|ঘড়ি|ওয়াচ|watch|seiko/i, 'watch seiko apple watch'],
+  [/জুতা|স্নিকার|শু|shoe|sneaker|nike/i, 'shoe sneaker nike'],
+  [/টেবিল|ডেস্ক|desk|table/i, 'desk table teak'],
+  [/খাট|বেড|bed/i, 'bed teak frame'],
+  [/সোফা|চেয়ার|sofa|chair/i, 'sofa chair furniture'],
+  [/বই|textbook|novel|boi/i, 'books'],
+  [/সাইকেল|বাইক|cycle|bike|trek/i, 'cycle bike bicycle trek'],
+  [/গিটার|বাদ্যযন্ত্র|guitar|piano|keyboard|music/i, 'guitar keyboard music'],
+  [/কফি|espresso|coffee/i, 'coffee espresso'],
+  [/হেডফোন|ইয়ারবাড|headphone|earphone|airpods/i, 'headphone audio'],
+  [/গেমিং|কনসোল|ps4|ps5|xbox|nintendo|gaming/i, 'gaming console playstation'],
+  [/জিম|ডাম্বেল|ট্রেডমিল|রকেট|টেনিস|ব্যাডমিন্টন|cricket|gym|fitness|yoga|rowing/i, 'sports fitness gym dumbbell rowing'],
+  [/ঢাকা|ঢাকায়|dhaka/i, 'dhaka'],
+  [/ধানমন্ডি|dhanmondi/i, 'dhanmondi'],
+  [/বনানী|banani/i, 'banani'],
+  [/গুলশান|gulshan/i, 'gulshan'],
+  [/উত্তরা|uttara/i, 'uttara'],
+  [/মিরপুর|mirpur/i, 'mirpur'],
+  [/নীলক্ষেত|nilkhet/i, 'nilkhet'],
+  [/চট্টগ্রাম|ctg|chittagong|chattogram/i, 'chattogram'],
+  [/সিলেট|জিন্দাবাজার|sylhet|zindabazar/i, 'sylhet zindabazar'],
+  [/রাজশাহী|rajshahi/i, 'rajshahi'],
+  [/খুলনা|khulna/i, 'khulna'],
 ];
+
+function detectBanglish(text: string): boolean {
+  if (detectBangla(text)) return false;
+  return /\b(kivabe|kemne|kmne|kothay|koi|koto|koyta|koyti|lagbe|dorkar|chaitasi|chai|parbo|parbe|hobe|hoy|ache|ase|nai|nei|korbo|korte|koren|koro|dekhao|dekhaw|dekhai|niye|jaw|jao|jan|nibo|kinbo|bechbo|bhalo|valo|dam|dame|kom|beshi|sosta|taka|amar|amr|amake|tomar|tmr|apnar|ei|oita|eita|egula|ekta|ekhn|akhn|vai|bhai|apu|salam|kemon|acho|achen|shuno|bolo|bolen|dao|dew|din|thakbe|gese|gelo|kono|kisu|kichu|sob|shob)\b/i.test(
+    text,
+  );
+}
+
+type ReplyLang = 'bn' | 'banglish' | 'en';
+
+function detectReplyLang(text: string): ReplyLang {
+  if (detectBangla(text)) return 'bn';
+  if (detectBanglish(text)) return 'banglish';
+  return 'en';
+}
+
+function isPriceDropQuery(text: string): boolean {
+  return /price\s*drop|discount|offer|deal|sale|save|kom\s*dam|sosta|char|chhar|দাম\s*কম|ডিসকাউন্ট|অফার|ছাড়|সস্তা|কম\s*দাম/i.test(
+    text,
+  );
+}
+
+function isGreeting(text: string): boolean {
+  const cleaned = text.trim().toLowerCase().replace(/[!?.,।]+/g, '');
+  return /^(hi+|hello+|hey+|salam|assalamu\s*alaikum|walaikum\s*salam|yo|hola|hlw|nomoshkar|adaab|good\s*(?:morning|afternoon|evening)|kemon\s*acho|kemon\s*achen|ki\s*khobor|হাই|হ্যালো|সালাম|আসসালামু\s*আলাইকুম|কেমন\s*আছ[োে]?|কেমন\s*আছেন|কি\s*খবর)$/.test(
+    cleaned,
+  );
+}
+
+function isCheapestQuery(text: string): boolean {
+  return /cheap|lowest|budget|low\s*price|sosta|kom\s*dame|kom\s*takay|সস্তা|কম\s*দাম/i.test(text);
+}
+
+function isTopRatedQuery(text: string): boolean {
+  return /best\s*seller|top\s*rated|trusted|highest\s*rat|verified\s*seller|bhalo\s*seller|valo\s*seller|সেরা\s*সেলার|ভেরিফায়েড\s*সেলার/i.test(
+    text,
+  );
+}
 
 function normalizeDigits(text: string): string {
   return text.replace(/[০-৯]/g, (d) => BANGLA_DIGITS[d] || d);
@@ -342,6 +399,19 @@ function scoreListingRelevance(item: SafeListingForAI, query: string): number {
   if (minPrice !== undefined && Number.isFinite(minPrice)) {
     score += item.price >= minPrice ? 4 : -8;
   }
+  if (isPriceDropQuery(query) && (item.discountPct || 0) > 0) {
+    score += 10 + Math.min(8, Math.round((item.discountPct || 0) / 3));
+  }
+  if (isTopRatedQuery(query)) {
+    if (item.sellerVerified) score += 6;
+    if ((item.sellerRating || 0) >= 4.5) score += 5;
+  }
+  if (isCheapestQuery(query)) {
+    score += item.price <= 10000 ? 6 : item.price <= 25000 ? 3 : 0;
+  }
+  if (item.isFeatured && /featured|popular|trending|best|সেরা|জনপ্রিয়/i.test(query)) {
+    score += 5;
+  }
   return score;
 }
 
@@ -372,43 +442,77 @@ SITE PAGES & NAVIGATION (mention exact paths only when helpful):
 - Public Profiles (/users/<id>) — Displays member/seller stats, active listings, reviews, and the official Gold Verified Seal if NID-verified.
 
 HOW KEY FEATURES WORK:
-1. Buying & Payments:
-   - Click "Buy Now" -> confirm shipping address -> pay right inside the site via our embedded Stripe Card Checkout modal (secure server-side PaymentIntent verification, strict DB price lookup so prices cannot be tampered with, duplicate-payment protection).
-   - Note on SSLCommerz: SSLCommerz gateway is temporarily unavailable / under maintenance, so please recommend Stripe Card Payment for checkout right now.
-2. Receipts (Two Types Available!):
-   - Official A4 PDF Receipt (downloadable for every paid order).
-   - Role-Aware 48mm Thermal POS Receipt (with barcode, sawtooth edge, instant print):
-     * Buyer sees "Payment Receipt" (order, TXN, seller, delivery address, total paid).
-     * Seller sees "Seller Dispatch Slip" (boxed SHIP TO recipient details, packing/QC checkboxes).
-     * Admin sees "Admin Audit Slip" (buyer + seller accounts, full TXN ID, server-verified badge, plus Admin/Buyer/Seller switcher).
-3. Order Lifecycle & Reviews:
+1. Buying, Payments & 1-Minute Checkout Lock:
+   - Click "Buy Now" -> confirm shipping address -> choose **Stripe (Card Checkout modal)** OR **SSLCommerz (Local Demo Gateway UI for bKash/Nagad/Cards — currently running in Demo Mode while live SSLCommerz server is unavailable)**.
+   - Every price is strictly verified server-side from MongoDB so prices can never be tampered with.
+   - **60-Second Atomic Payment Hold (Anti-Double-Buy Lock):** The moment a buyer starts paying, the listing is locked for **60 seconds** (reservedUntil) so two buyers cannot buy the same item at the same time. Other buyers see a live countdown and can try again if the first buyer cancels or closes the modal (the hold releases automatically!).
+2. Receipts (Paid & Refunded — Two Formats Each!):
+   - **Official A4 PDF Receipt** (paid orders: bechedaw-receipt-*.pdf; refunded orders: crimson **Official Refund Memo PDF** bechedaw-refund-*.pdf showing Original TXN, Refund Ref REF-..., Refund Reason, and TOTAL REFUNDED).
+   - **Role-Aware 48mm Thermal POS Receipt** (with barcode, sawtooth edge, instant print):
+     * Buyer sees "Payment Receipt" (or "Refund Receipt" when refunded).
+     * Seller sees "Seller Dispatch Slip" with boxed SHIP TO & QC checkboxes (or "Seller Refund Slip").
+     * Admin sees "Admin Audit Slip" (or "Admin Refund Audit") with Buyer/Seller accounts, full TXN ID, and role switcher.
+3. Order Lifecycle, Refunds & Reviews:
    - Status flow: pending -> confirmed (once paid) -> shipped (seller marks) -> delivered (buyer or seller confirms) -> cancelled / refunded.
+   - Refunds: Buyers can request a refund on paid orders from Order Details; Admins review & process refunds in /dashboard/admin/orders. Refunded orders generate both **Refund PDF** and **Refund POS** receipts, restore the item to approved status, and notify both parties.
    - Reviews: Only allowed for delivered orders, strictly 1 review per order (rating 1-5 + comment). Top reviews appear on the Home slider.
-   - Refunds: Buyers can request a refund on paid orders from Order Details; Admins review & process refunds in /dashboard/admin/orders.
 4. Universal NID Identity Verification (BOTH Buyers & Sellers!):
    - Go to Profile Settings (/dashboard/user/profile or /dashboard/seller/profile) -> enter NID/Passport number + upload NID image (JPG/PNG/WebP) OR PDF (max 5MB).
    - Admins review documents securely in-app via an inline PDF/image preview modal (under Manage Users -> NID Requests or Manage Sellers).
    - Once approved, the account unlocks the Gold Verified Seal, badge on cards/navbar/profile, and verified public profile styling.
    - Important distinction: Store Approval (sellerStatus: pending/approved) controls selling access, while NID Verification controls the Gold Identity Seal.
-5. Selling & Moderation:
+   - **Seller <-> Buyer Switching:** Admins can promote a Buyer to Seller OR switch a Seller back to Buyer ("Make Buyer"). Switching a **Verified Seller** to Buyer **keeps their NID Verified badge** so they stay a **Verified Buyer** and can re-apply to sell anytime! Rejected sellers from Manage Sellers also remain active Buyers (their active listings are paused safely).
+5. Selling, Categories & Moderation:
    - Pending sellers see a status gate and cannot create listings until admin approves their store.
    - Approved sellers create listings (/dashboard/seller/listings/create) with images (Cloudinary upload), price, category, condition, location. Every new listing starts as "pending" until an admin approves it.
-   - Editing a listing to a LOWER price automatically triggers Wishlist Price-Drop alerts (in-app + email) for every buyer who saved it!
+   - Editing a listing to a LOWER price automatically triggers Wishlist Price-Drop alerts (in-app + email) for every buyer who saved it, and shows a **Live Price Drop** badge on ticket cards and the homepage hero right orbit card!
    - Listings with confirmed/shipped/delivered orders cannot have their price/details edited.
    - Sellers can request "Featured" promotion on approved listings; Admins approve/toggle featured items.
-6. Real-Time Chat & Notifications:
-   - Live Socket.IO Buyer <-> Seller messaging on listings (/dashboard/messages).
-   - Direct Admin <-> Seller messaging (/dashboard/messages): Sellers can click "Message Admin" for help, and Admins can click "Message Seller" (or the Message button in Manage Sellers) to reach any seller directly. Admin real names, emails, and photos stay strictly hidden as anonymous ordered aliases ("Admin 1", "Admin 2", etc.).
-   - Automated in-app + SMTP email notifications for order confirmations, payment success, shipments, listing approvals/rejections, seller approvals/rejections, NID verification decisions, price drops, brand promotions, and support replies.
-   - Brand Promotion subscriptions (/promote) include exact auto-expiration timers, live countdown pills, and downloadable A4 PDF + 48mm thermal POS receipts in Seller My Purchases (/dashboard/seller/purchases) and Admin Transactions (/dashboard/admin/transactions).
-7. Dashboards:
-   - User/Buyer (/dashboard/user): Overview KPIs, My Orders, Reviews, Wishlist, Become a Seller, Profile & NID, Support Tickets, Messages.
-   - Seller (/dashboard/seller): Overview KPIs & analytics, My Listings, Create/Edit Listing, My Sales (Ship/Deliver + POS Dispatch Slip), My Purchases (seller as buyer), Profile & NID, Messages.
-   - Admin (/dashboard/admin): Platform Overview & MongoDB Aggregation Analytics (Total Revenue/Users/Sellers/Listings/Orders, Monthly Trends, Popular Categories Top 5 / All toggle, Pending Actions, Top Sellers), Manage Users & NID Requests (ban/unban, promote to seller, view orders, inline PDF/image NID viewer), Manage Sellers (separate Store Status vs NID Identity, seller listings/sales activity modal), Manage Listings (search, filter, sort, approve/reject/feature/delete), Manage Categories (full CRUD, delete-protected if listings exist), Manage Orders & Refunds (search, status/payment/date filter, refund, POS), Transactions (PDF + POS receipts), Manage Reviews, Support Inbox (real-time tickets, reply + auto-clear, Newsletter subscribers CSV export), Messages.
+   - Category pages (/categories/<slug>) show a compact header with inline pagination and 8 ticket cards per view.
+   - Admin Categories (/dashboard/admin/categories) supports local image upload (JPG/PNG/WebP, max 5MB) plus URL paste fallback.
+6. Real-Time Chat, Brand Promotions & Notifications:
+   - Live Socket.IO Buyer <-> Seller messaging on listings (/dashboard/messages) with unread badges, frosted mobile chat UI, pinned item header, quick-reply chips, and read receipts.
+   - Direct Admin <-> Seller messaging (/dashboard/messages) where Admin identity stays anonymous ("Admin 1", "Admin 2", etc.).
+   - Brand Promotion subscriptions (/promote): Approved sellers buy 1-day (৳199), 7-day (৳799), or 30-day (৳2,499) homepage marquee spots using Stripe OR SSLCommerz Demo checkout. Multiple active promos run together, and sellers/admins can toggle each promo **Live / Paused** anytime, plus view countdown pills and A4 PDF + 48mm POS receipts!
+   - Wishlist (/dashboard/user/wishlist): Shows full ticket cards with live seller ratings, instant un-heart removal, and automatic price-drop notifications.
+7. Dashboards & Admin Controls:
+   - User/Buyer (/dashboard/user): Overview KPIs, My Orders (with PDF/POS & Refund PDF/POS), Reviews, Wishlist, Become a Seller (supports re-applying even after demotion!), Profile & NID, Support Tickets, Messages.
+   - Seller (/dashboard/seller): Overview KPIs & analytics, My Listings, Create/Edit Listing, My Sales (Ship/Deliver + Dispatch/Refund POS & PDF), My Purchases (seller as buyer + Brand Promo controls), Profile & NID, Messages.
+   - Admin (/dashboard/admin): Platform Overview & MongoDB Analytics, Manage Users & NID Requests (ban/unban, promote to seller, **delete user permanently**, inline PDF/image NID viewer), Manage Sellers (separate Store Status vs NID Identity, **Make Buyer**, **Reject to Buyer**, **Delete seller permanently**, activity modal), Manage Listings, Manage Categories (with local image upload & pagination), Manage Orders & Refunds (search, status/payment/date filter, refund, **Refund PDF + Refund POS**), Transactions (Order + Refund + Promo PDF & POS receipts), Manage Reviews, Support Inbox (real-time tickets, Newsletter CSV export), Messages.
 8. Security & Privacy Rules (NEVER reveal):
    - Never share passwords, API keys, private NID numbers, admin secrets, or other users' private emails/data.
    - Never invent listings, prices, discounts, or policies that are not listed here or in LIVE_LISTINGS.
-`.trim();
+   - Bechedaw.com uses a unified forest-emerald (#0D4B3F / #136656), mint (#2AAD80 / #32C2A2), and honey-gold (#F2B142) design system with subtle edge aura, ticket cards, and Light/Dark theme + EN/বাং switcher.`.trim();
+}
+
+function buildFollowUpChips(lang: ReplyLang, message: string, matchedCount: number): string[] {
+  const q = message.toLowerCase();
+  if (matchedCount > 0) {
+    return lang === 'bn'
+      ? ['সবচেয়ে কম দামের পণ্য দেখাও', 'পেমেন্ট ও ৬০ সেকেন্ড লক কীভাবে কাজ করে?', 'উইশলিস্ট পেজে যাও']
+      : lang === 'banglish'
+        ? ['Kom damer item dekhao', 'Payment & 60s lock kivabe kaj kore?', 'Live Price Drop dekhao']
+        : ['Show best price drops', 'How does the 60s payment lock work?', 'Go to Browse Listings'];
+  }
+  if (/pay|stripe|ssl|lock|checkout|পেমেন্ট|লক/i.test(q)) {
+    return lang === 'bn'
+      ? ['রিফান্ড PDF ও POS কীভাবে পাবো?', 'NID ভেরিফিকেশন কীভাবে করব?', 'সেরা ডিসকাউন্ট পণ্য দেখাও']
+      : lang === 'banglish'
+        ? ['Refund PDF ar POS kivabe pabo?', 'NID verify korbo kivabe?', 'Price drop deal dekhao']
+        : ['How do refund PDF & POS work?', 'How does NID verification work?', 'Show live price drops'];
+  }
+  if (/nid|verify|seller|promote|demote|সেলার|ভেরিফাই/i.test(q)) {
+    return lang === 'bn'
+      ? ['সেলার হতে আবেদন পেজে নিয়ে যাও', 'ব্র্যান্ড প্রমোশন কত টাকা?', 'কন্টাক্ট ও সাপোর্ট পেজ দেখাও']
+      : lang === 'banglish'
+        ? ['Become Seller page e niye jao', 'Brand promotion er dam koto?', 'Contact & support page dao']
+        : ['Take me to Become a Seller', 'Brand promotion plans & pricing', 'Open Contact & Support'];
+  }
+  return lang === 'bn'
+    ? ['🔥 আজকের সেরা দাম কমানো পণ্য', 'ঢাকায় ৩০,০০০ টাকার নিচে ফোন', 'সাপোর্ট টিকেট ট্র্যাক করব কীভাবে?']
+    : lang === 'banglish'
+      ? ['🔥 Best price drop deal dekhao', 'Dhaka te 30k niche phone', 'Become Seller page e niye jao']
+      : ['🔥 Show live price drops', 'Phone under 30,000 BDT in Dhaka', 'How do POS & PDF receipts work?'];
 }
 
 function buildSmartFallbackReply(
@@ -423,89 +527,153 @@ function buildSmartFallbackReply(
     avgRating: number;
   },
 ): string {
-  const bn = detectBangla(message);
+  const rl = detectReplyLang(message);
   const q = message.toLowerCase();
 
+  if (isGreeting(message)) {
+    return rl === 'bn'
+      ? `আসসালামু আলাইকুম! আমি Bechedaw AI — আপনার স্মার্ট শপিং ও নেভিগেশন অ্যাসিস্ট্যান্ট। ${stats.activeListings}টি লাইভ পণ্য থেকে বাজেট অনুযায়ী খোঁজ, দাম কমানো ডিল, পেমেন্ট/রিফান্ড হেল্প বা যেকোনো পেজে যেতে আমাকে বলুন!`
+      : rl === 'banglish'
+        ? `Assalamu Alaikum! Ami Bechedaw AI — tomar smart shopping & navigation copilot. ${stats.activeListings} ta live product theke budget match, price drop deals, 60s checkout lock, POS/PDF receipt ba je kono page e jete amake bolo!`
+        : `Hi there! I'm Bechedaw AI — your live shopping & navigation copilot. I can match items from ${stats.activeListings} live listings, spot price drops, explain checkout/refunds, or take you straight to any page!`;
+  }
+
   if (matched.length > 0) {
-    return bn
-      ? `আপনার চাহিদা অনুযায়ী লাইভ মার্কেটপ্লেসে ${matched.length}টি ভেরিফায়েড পণ্য পাওয়া গেছে। বিস্তারিত দেখতে, শর্তাবলী জানতে বা সেলারের সাথে চ্যাট করতে নিচের কার্ডে ক্লিক করুন।`
-      : `I found ${matched.length} verified listing(s) in our live marketplace matching your request. Tap any card below to inspect details, condition, or message the seller.`;
+    if (isPriceDropQuery(message)) {
+      return rl === 'bn'
+        ? `এই মুহূর্তে লাইভ মার্কেটপ্লেসে দাম কমানো সেরা ${matched.length}টি ডিল পেয়েছি! প্রতিটি কার্ডে ছাড়ের % ও সেভিংস দেখানো আছে — বিস্তারিত দেখতে ক্লিক করুন।`
+        : rl === 'banglish'
+          ? `Live marketplace e ei ${matched.length} ta best price drop deal paisi! Protita card e discount % ar price ase — click kore details dekho.`
+          : `Found ${matched.length} live price-drop deal(s) right now! Tap any ticket card below to inspect savings, condition, or lock checkout for 60s.`;
+    }
+    return rl === 'bn'
+      ? `আপনার চাহিদা অনুযায়ী লাইভ মার্কেটপ্লেসে ${matched.length}টি ভেরিফায়েড পণ্য পাওয়া গেছে। বিস্তারিত দেখতে বা সেলারের সাথে চ্যাট করতে নিচের কার্ডে ক্লিক করুন।`
+      : rl === 'banglish'
+        ? `Tomar chahida onujayi live marketplace e ${matched.length} ta verified product paisi! Details dekhte ba seller er sathe chat korte niche card e click koro.`
+        : `I found ${matched.length} verified listing(s) matching your request. Tap any ticket card below to view details, condition, or message the seller.`;
   }
 
-  // Specific platform FAQs
-  if (/nid|verify|verification|seal|ভেরিফাই|এনআইডি|সিল/i.test(q)) {
-    return bn
-      ? 'ক্রেতা ও সেলার উভয়েই Profile Settings থেকে NID/পাসপোর্ট নম্বর ও ছবি বা PDF (সর্বোচ্চ ৫MB) আপলোড করে ভেরিফিকেশনের আবেদন করতে পারবেন। অ্যাডমিন ইন-অ্যাপ ভিউয়ারে যাচাই করে অনুমোদন দিলে Gold Verified Seal পাবেন।'
-      : 'Both buyers and sellers can verify their identity in Profile Settings by submitting their NID/Passport number and uploading an image or PDF (max 5MB). Admins review it securely in-app and grant the Gold Verified Seal upon approval.';
-  }
-
-  if (/pos|thermal|receipt|invoice|pdf|রসিদ|ইনভয়েস/i.test(q)) {
-    return bn
-      ? 'প্রতিটি পেইড অর্ডারের জন্য ২ ধরনের রসিদ পাওয়া যায়: অফিশিয়াল A4 PDF রসিদ এবং ৪৮মিমি থার্মাল POS রসিদ (বারকোডসহ)। ক্রেতা Payment Receipt, সেলার SHIP TO ডিসপ্যাচ স্লিপ এবং অ্যাডমিন Audit Slip দেখতে ও প্রিন্ট করতে পারেন।'
-      : 'Every paid order includes both an official A4 PDF receipt and a printable 48mm thermal POS receipt with barcode. Buyers get a Payment Receipt, Sellers get a Dispatch Slip (with SHIP TO box), and Admins get an Audit Slip.';
-  }
-
-  if (/contact|support|ticket|track|সাপোর্ট|টিকেট|যোগাযোগ/i.test(q)) {
-    return bn
-      ? 'সহায়তার জন্য /contact পেজে গিয়ে "Send Message" ট্যাবে টিকেট তৈরি করুন। পাওয়া Ticket #ID ও ইমেইল দিয়ে "Track Ticket" ট্যাবে বা লগইন করা অবস্থায় /dashboard/user/support পেজে অ্যাডমিনের রিপ্লাই দেখতে পারবেন।'
-      : 'Visit /contact and submit a request under "Send Message" to get a Ticket #ID. You can check status and admin replies anytime under "Track Ticket" (using Ticket #ID + email) or inside /dashboard/user/support when logged in.';
-  }
-
-  if (/pay|stripe|sslcommerz|card|checkout|পেমেন্ট|কার্ড/i.test(q)) {
-    return bn
-      ? 'Bechedaw.com-এ সরাসরি সাইটের ভেতর থেকেই Stripe কার্ড পেমেন্টে নিরাপদে অর্ডার করা যায় (সার্ভার-সাইডে দাম যাচাই হয়)। SSLCommerz সাময়িকভাবে রক্ষণাবেক্ষণের কারণে বন্ধ আছে।'
-      : 'You can pay securely right inside Bechedaw.com using our embedded Stripe Card Checkout modal — every price is verified server-side from our database. (Note: SSLCommerz is temporarily unavailable for maintenance.)';
+  if (/lock|double\s*buy|same\s*time|reserv|60\s*s|1\s*min|লক|একসাথে|দুইজন/i.test(q)) {
+    return rl === 'bn'
+      ? 'Bechedaw.com-এ ৬০ সেকেন্ডের অটো পেমেন্ট লক আছে! একজন ক্রেতা পে বাটনে ক্লিক করলে পণ্যটি ১ মিনিটের জন্য লক থাকে — তাই দুইজন একসাথে একই পণ্য কিনতে পারে না। মডাল বন্ধ করলে বা বাতিল করলে লক সাথে সাথে খুলে যায়।'
+      : rl === 'banglish'
+        ? 'Bechedaw te 60-second atomic checkout lock ase! Ekjon buyer Pay button e click korle product ta 1 min er jonno lock thake, tai duijon same time e kinte pare na. Modal close korlei lock auto release hoye jay.'
+        : 'Bechedaw.com uses a 60-second atomic payment hold! When a buyer starts paying, the item locks for 1 minute so two buyers can never purchase the same item simultaneously. Closing or cancelling releases the hold immediately.';
   }
 
   if (/refund|cancel|রিফান্ড|বাতিল/i.test(q)) {
-    return bn
-      ? 'পেইড অর্ডারের Order Details পেজ থেকে "Request Refund" পাঠানো যায়; অ্যাডমিন যাচাই করে রিফান্ড প্রসেস করবেন। আনপেইড অর্ডার ক্রেতা সরাসরি "Cancel" করতে পারবেন।'
-      : 'Buyers can request a refund on paid orders from the Order Details page for admin review. Unpaid pending orders can be cancelled directly from My Orders.';
+    return rl === 'bn'
+      ? 'পেইড অর্ডারের Order Details পেজ থেকে "Request Refund" পাঠানো যায়। অ্যাডমিন রিফান্ড করলে অফিশিয়াল Refund PDF মেমো ও ৪৮মিমি থার্মাল Refund POS রসিদ তৈরি হয় এবং পণ্যটি আবার অ্যাপ্রুভড লিস্টে ফিরে আসে।'
+      : rl === 'banglish'
+        ? 'Paid order er Order Details page theke "Request Refund" kora jay. Admin approve korle Official Refund PDF Memo ar 48mm thermal Refund POS receipt pabe (Order Details, My Orders, Admin Orders & Transactions e)!'
+        : 'Buyers can request a refund on paid orders from Order Details. Once an admin approves it, both an official Refund Memo PDF and a 48mm thermal Refund POS receipt become available across Buyer, Seller & Admin views.';
+  }
+
+  if (/nid|verify|verification|seal|ভেরিফাই|এনআইডি|সিল/i.test(q)) {
+    return rl === 'bn'
+      ? 'ক্রেতা ও সেলার উভয়েই Profile Settings থেকে NID/পাসপোর্ট নম্বর ও ছবি বা PDF (সর্বোচ্চ ৫MB) আপলোড করে ভেরিফিকেশনের আবেদন করতে পারবেন। ভেরিফায়েড সেলারকে Buyer করলেও তাঁর Gold Verified ব্যাজ অক্ষুণ্ণ থাকে!'
+      : rl === 'banglish'
+        ? 'Buyer & Seller duijon e Profile Settings theke NID/Passport upload (JPG/PNG/WebP/PDF, max 5MB) kore verify korte pare. Verified Seller ke Buyer banaleo tar NID Verified badge intact thake!'
+        : 'Both buyers and sellers can verify their identity in Profile Settings by submitting an NID/Passport number and image/PDF (max 5MB). Even if a verified seller is switched back to buyer, their Gold Verified Seal stays intact!';
+  }
+
+  if (/demote|make\s*buyer|reject.*seller|delete.*user|delete.*seller|রোল|ডিলিট/i.test(q)) {
+    return rl === 'bn'
+      ? 'অ্যাডমিন Manage Sellers থেকে সেলারকে "Make Buyer" করতে বা Reject করে Buyer হিসেবে রাখতে পারবেন (NID ভেরিফায়েড ব্যাজ ঠিক থাকে এবং পরে আবার আবেদন করা যায়)। Manage Users ও Sellers থেকে অ্যাকাউন্ট স্থায়ীভাবে ডিলিটও করা যাবে।'
+      : rl === 'banglish'
+        ? 'Admin Manage Sellers theke seller ke "Make Buyer" korte ba Reject kore Buyer rakhte parbe (NID Verified badge thakbe, pore abar seller apply kora jabe). Manage Users & Sellers theke permanent Delete option o ase!'
+        : 'Admins can switch any seller back to a Buyer ("Make Buyer") or reject pending sellers into Buyers from Manage Sellers while keeping their NID Verified badge intact so they can re-apply anytime. Admins can also permanently delete buyer/seller accounts.';
+  }
+
+  if (/promote|marquee|brand\s*sub|প্রমোট|মার্কি|সাবস্ক্রিপশন/i.test(q)) {
+    return rl === 'bn'
+      ? 'অনুমোদিত সেলাররা /promote পেজ থেকে ১ দিন (৳১৯৯), ৭ দিন (৳৭৯৯) বা ৩০ দিন (৳২,৪৯৯) হোমপেজ ব্র্যান্ড মার্কি প্রমোশন নিতে পারেন — Stripe ও SSLCommerz Demo দুটোই সাপোর্টেড, লাইভ On/Off টগল ও PDF/POS রসিদসহ।'
+      : rl === 'banglish'
+        ? 'Approved seller ra /promote page theke 1d (৳199), 7d (৳799) ba 30d (৳2,499) brand marquee subscription nite pare (Stripe + SSLCommerz Demo). Protita promo alada vabe Live/Pause toggle kora jay + PDF/POS receipt ase!'
+        : 'Approved sellers can buy 1-day (৳199), 7-day (৳799), or 30-day (৳2,499) homepage marquee brand spots at /promote via Stripe or SSLCommerz Demo, with independent Live/Pause toggles and PDF/POS receipts.';
+  }
+
+  if (/pos|thermal|receipt|invoice|pdf|রসিদ|ইনভয়েস/i.test(q)) {
+    return rl === 'bn'
+      ? 'প্রতিটি পেইড ও রিফান্ডেড অর্ডারের জন্য ২ ধরনের রসিদ পাওয়া যায়: অফিশিয়াল A4 PDF রসিদ (রিফান্ড হলে Refund Memo PDF) এবং ৪৮মিমি থার্মাল POS রসিদ (বারকোডসহ)।'
+      : rl === 'banglish'
+        ? 'Protita paid & refunded order er jonno 2 ta receipt thake: Official A4 PDF (refund hole crimson Refund Memo PDF) ar barcode shoho 48mm thermal POS slip — Buyer, Seller & Admin copy!'
+        : 'Every paid and refunded order includes both an official A4 PDF receipt (crimson Refund Memo PDF for refunds) and a printable 48mm thermal POS slip with barcode — tailored for Buyer, Seller, and Admin views.';
+  }
+
+  if (/contact|support|ticket|track|সাপোর্ট|টিকেট|যোগাযোগ/i.test(q)) {
+    return rl === 'bn'
+      ? 'সহায়তার জন্য /contact পেজে গিয়ে "Send Message" ট্যাবে টিকেট তৈরি করুন। পাওয়া Ticket #ID ও ইমেইল দিয়ে "Track Ticket" ট্যাবে বা লগইন করা অবস্থায় /dashboard/user/support পেজে অ্যাডমিনের রিপ্লাই দেখতে পারবেন।'
+      : rl === 'banglish'
+        ? 'Help lagle /contact page e "Send Message" diye ticket koro. Ticket #ID + email diye "Track Ticket" e ba login kore /dashboard/user/support e admin reply dekhte parbe!'
+        : 'Visit /contact and submit a request under "Send Message" to get a Ticket #ID. You can check status and admin replies anytime under "Track Ticket" or inside /dashboard/user/support when logged in.';
+  }
+
+  if (/pay|stripe|sslcommerz|card|bkash|nagad|checkout|পেমেন্ট|কার্ড|বিকাশ|নগদ/i.test(q)) {
+    return rl === 'bn'
+      ? 'Bechedaw.com-এ আপনি Stripe কার্ড পেমেন্ট অথবা SSLCommerz Demo চেকআউট (বিকাশ/নগদ/কার্ড) দিয়ে নিরাপদে পেমেন্ট করতে পারবেন। প্রতিটি পেমেন্ট সার্ভার-সাইডে যাচাই হয় এবং ৬০ সেকেন্ডের ডাবল-বাই লক থাকে।'
+      : rl === 'banglish'
+        ? 'Bechedaw te Stripe Card Payment ar SSLCommerz Demo Checkout (bKash/Nagad/Cards) duitai kaj kore! Sob price server-side verified ar 60s double-buy lock ase.'
+        : 'Checkout supports both embedded Stripe Card Payment and SSLCommerz Demo Checkout (bKash/Nagad/Cards). All prices are verified server-side from MongoDB with a 60-second anti-double-buy hold.';
   }
 
   if (/chat|message|মেসেজ|চ্যাট/i.test(q)) {
-    return bn
-      ? 'যেকোনো লিস্টিং পেজ থেকে "Message" বাটনে ক্লিক করে সেলারের সাথে রিয়েল-টাইমে চ্যাট করতে পারবেন (/dashboard/messages)।'
-      : 'Click "Message" on any listing page to chat live with the seller in real time inside /dashboard/messages (powered by Socket.IO).';
+    return rl === 'bn'
+      ? 'যেকোনো লিস্টিং পেজ থেকে "Message" বাটনে ক্লিক করে সেলারের সাথে রিয়েল-টাইমে চ্যাট করতে পারবেন (/dashboard/messages)। অ্যাডমিনের পরিচয় গোপন রেখেই ডাইরেক্ট সাপোর্ট চ্যাটও করা যায়!'
+      : rl === 'banglish'
+        ? 'Je kono listing e "Message" click kore seller er sathe live Socket.IO chat kora jay (/dashboard/messages). Direct Admin chat o ase (admin identity anonymous thake)!'
+        : 'Click "Message" on any listing page to chat live with the seller inside /dashboard/messages (Socket.IO real-time with unread badges & quick replies). Sellers can also message Admins directly!';
   }
 
-  if (/wishlist|price drop|উইশলিস্ট|দাম কম/i.test(q)) {
-    return bn
+  if (/wishlist|price\s*drop|উইশলিস্ট/i.test(q)) {
+    return rl === 'bn'
       ? 'পছন্দের লিস্টিং হার্ট আইকনে ক্লিক করে সেভ রাখুন। সেলার দাম কমালে আপনাকে স্বয়ংক্রিয়ভাবে ইন-অ্যাপ ও ইমেইলে প্রাইস-ড্রপ নোটিফিকেশন পাঠানো হবে।'
-      : 'Tap the heart icon on any listing to save it to your Wishlist. If the seller lowers the price, you automatically receive an in-app and email price-drop alert.';
+      : rl === 'banglish'
+        ? 'Heart icon e click kore Wishlist e save koro. Seller dam komale auto in-app & email price-drop alert pabe — ar un-heart korlei list theke shorbe!'
+        : 'Tap the heart icon on any listing to save it to your Wishlist (with live seller ratings and instant un-heart removal). Whenever a seller lowers the price, you automatically receive a price-drop alert.';
   }
 
   if (/sell|seller|become|সেলার|বিক্রি/i.test(q)) {
-    return bn
-      ? 'সেলার হতে রেজিস্ট্রেশনে "Sell" নির্বাচন করুন অথবা /become-seller পেজে স্টোরের তথ্য ও NID দিয়ে আবেদন করুন। অ্যাডমিন অনুমোদন করলে লিস্টিং পোস্ট করতে পারবেন (প্রতিটি লিস্টিং মডারেশনের পর পাবলিশ হয়)।'
-      : 'Select "Sell" during registration or apply via /become-seller with your store details and NID/document. Once approved by an admin, you can create listings (each listing goes through quick admin moderation before going live).';
+    return rl === 'bn'
+      ? 'সেলার হতে রেজিস্ট্রেশনে "Sell" নির্বাচন করুন অথবা /become-seller পেজে স্টোরের তথ্য ও NID দিয়ে আবেদন করুন। অ্যাডমিন অনুমোদন করলে লিস্টিং পোস্ট করতে পারবেন।'
+      : rl === 'banglish'
+        ? 'Seller hote register e "Sell" select koro ba /become-seller page e store info + NID diye apply koro. Admin approve korlei listing post korte parbe!'
+        : 'Select "Sell" during registration or apply via /become-seller with your store details and NID/document. Once approved by an admin, you can create listings and even promote your brand on the homepage marquee.';
   }
 
   if (/review|rating|রিভিউ|রেটিং/i.test(q)) {
-    return bn
+    return rl === 'bn'
       ? `শুধুমাত্র ডেলিভার্ড অর্ডারের পর প্রতিটি অর্ডারে ১টি করে ভেরিফায়েড রিভিউ (১–৫ স্টার) দেওয়া যায়। বর্তমানে মোট ${stats.totalReviews}টি রিভিউ আছে (গড় ${stats.avgRating.toFixed(1)}/৫)।`
-      : `Buyers can submit 1 verified review (1–5 stars) per delivered order. We currently have ${stats.totalReviews} verified reviews with a ${stats.avgRating.toFixed(1)}/5 average rating.`;
+      : rl === 'banglish'
+        ? `Sudhu delivered order er por 1 ta verified review (1-5 star) dewa jay. Ekhon total ${stats.totalReviews} ta review ase (avg ${stats.avgRating.toFixed(1)}/5).`
+        : `Buyers can submit 1 verified review (1–5 stars) per delivered order. We currently have ${stats.totalReviews} verified reviews with a ${stats.avgRating.toFixed(1)}/5 average rating.`;
   }
 
   if (/how many|stats|total|কয়টি|কতগুলো|কতটা/i.test(q)) {
-    return bn
+    return rl === 'bn'
       ? `এই মুহূর্তে Bechedaw.com-এ ${stats.categoryCount}টি ক্যাটাগরিতে ${stats.activeListings}টি অনুমোদিত পণ্য, ${stats.verifiedSellers} জন অনুমোদিত সেলার এবং ${stats.totalReviews}টি রিভিউ (গড় ${stats.avgRating.toFixed(1)}/৫) আছে।`
-      : `Right now Bechedaw.com has ${stats.activeListings} approved live listings across ${stats.categoryCount} active categories, ${stats.verifiedSellers} approved sellers, and ${stats.totalReviews} verified reviews (${stats.avgRating.toFixed(1)}/5 avg).`;
+      : rl === 'banglish'
+        ? `Ekhon Bechedaw.com e ${stats.categoryCount} ta category te ${stats.activeListings} ta live listing, ${stats.verifiedSellers} jon approved seller ar ${stats.totalReviews} ta review (${stats.avgRating.toFixed(1)}/5 avg) ase.`
+        : `Right now Bechedaw.com has ${stats.activeListings} approved live listings across ${stats.categoryCount} active categories, ${stats.verifiedSellers} approved sellers, and ${stats.totalReviews} verified reviews (${stats.avgRating.toFixed(1)}/5 avg).`;
   }
 
   if (/how|buy|work|কিভাবে|কীভাবে|কিনব/i.test(q)) {
-    return bn
-      ? 'Bechedaw.com-এ কেনার ধাপ: পণ্য খুঁজুন (/listings) -> Buy Now -> ইন-অ্যাপ Stripe কার্ড পেমেন্ট -> সেলার শিপ করবে -> ডেলিভারি কনফার্ম করুন -> PDF/POS রসিদ নিন ও রিভিউ দিন।'
-      : 'Buying on Bechedaw.com: Browse approved listings (/listings) -> Buy Now -> pay via embedded Stripe card checkout -> seller ships -> confirm delivery -> grab your PDF or 48mm POS receipt and leave a review.';
+    return rl === 'bn'
+      ? 'Bechedaw.com-এ কেনার ধাপ: পণ্য খুঁজুন (/listings) -> Buy Now -> ৬০ সেকেন্ড লকের ভেতর Stripe বা SSLCommerz Demo দিয়ে পেমেন্ট -> ডেলিভারি কনফার্ম -> PDF/POS রসিদ ও রিভিউ!'
+      : rl === 'banglish'
+        ? 'Kenar step: /listings theke item choose -> Buy Now -> 60s lock e Stripe ba SSLCommerz Demo payment -> seller ship -> deliver confirm -> PDF/POS receipt & review!'
+        : 'Buying on Bechedaw.com: Browse approved listings (/listings) -> Buy Now -> pay inside the 60s lock via Stripe or SSLCommerz Demo -> seller ships -> confirm delivery -> download PDF/POS receipt and review.';
   }
 
   const catNames = categories
     .slice(0, 4)
     .map((c) => c.name)
     .join(', ');
-  return bn
+  return rl === 'bn'
     ? `এই শর্তে এই মুহূর্তে কোনো লাইভ পণ্য খুঁজে পাওয়া যায়নি। বাজেট বা শহর পরিবর্তন করে দেখুন, অথবা জনপ্রিয় বিভাগগুলো (${catNames}) ঘুরে দেখুন।`
-    : `I couldn't find an exact live listing matching that right now. Try adjusting your budget or city, or ask me about payments, NID verification, POS/PDF receipts, selling, or support tickets!`;
+    : rl === 'banglish'
+      ? `Ei search e ekhon kono live listing paini. Budget/city change kore dekho, ba popular categories (${catNames}) check koro — othoba "price drop deal dekhao" bolo!`
+      : `I couldn't find an exact live listing matching that right now. Try adjusting your budget or city, or ask me about price drops, 60s checkout lock, NID verification, Refund POS/PDF receipts, or any page!`;
 }
 
 router.post(
@@ -514,22 +682,41 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const { message, history, currentPath } = req.body as z.infer<typeof chatSchema>;
 
-    // Fetch ONLY safe, public, admin-approved marketplace data + live stats
-    const [categories, rawListings, activeListingsCount, verifiedSellers, reviewStats] = await Promise.all([
-      CategoryModel.find({ isActive: true })
-        .select('name slug description')
-        .lean<{ name: string; slug: string; description?: string }[]>(),
-      ListingModel.find({ status: { $in: ['approved', 'active'] } })
-        .populate('categoryId', 'name slug')
-        .sort({ isFeatured: -1, views: -1, createdAt: -1 })
-        .limit(80)
-        .lean(),
-      ListingModel.countDocuments({ status: { $in: ['approved', 'active'] } }),
-      UserModel.countDocuments({ role: 'seller', sellerStatus: 'approved', isBanned: { $ne: true } }),
-      ReviewModel.aggregate([
-        { $group: { _id: null, total: { $sum: 1 }, avg: { $avg: '$rating' } } },
-      ]),
-    ]);
+    // Fetch ONLY safe, public, admin-approved marketplace data + live stats + seller ratings
+    const [categories, rawListings, activeListingsCount, verifiedSellers, reviewStats, sellerRatingAgg] =
+      await Promise.all([
+        CategoryModel.find({ isActive: true })
+          .select('name slug description')
+          .lean<{ name: string; slug: string; description?: string }[]>(),
+        ListingModel.find({ status: { $in: ['approved', 'active'] } })
+          .populate('categoryId', 'name slug')
+          .populate('sellerId', 'name businessName isIdentityVerified')
+          .sort({ isFeatured: -1, views: -1, createdAt: -1 })
+          .limit(100)
+          .lean(),
+        ListingModel.countDocuments({ status: { $in: ['approved', 'active'] } }),
+        UserModel.countDocuments({ role: 'seller', sellerStatus: 'approved', isBanned: { $ne: true } }),
+        ReviewModel.aggregate([
+          { $group: { _id: null, total: { $sum: 1 }, avg: { $avg: '$rating' } } },
+        ]),
+        ReviewModel.aggregate<{ _id: unknown; avgRating: number; reviewCount: number }>([
+          {
+            $group: {
+              _id: '$sellerId',
+              avgRating: { $avg: '$rating' },
+              reviewCount: { $sum: 1 },
+            },
+          },
+        ]),
+      ]);
+
+    const sellerRatingMap = new Map<string, { avgRating: number; reviewCount: number }>();
+    for (const row of sellerRatingAgg) {
+      sellerRatingMap.set(String(row._id), {
+        avgRating: Math.round(row.avgRating * 10) / 10,
+        reviewCount: row.reviewCount,
+      });
+    }
 
     const liveStats = {
       activeListings: activeListingsCount,
@@ -541,10 +728,24 @@ router.post(
 
     const safeListings: SafeListingForAI[] = rawListings.map((l) => {
       const cat = l.categoryId as unknown as { name?: string; slug?: string } | null;
+      const seller = l.sellerId as unknown as {
+        _id?: unknown;
+        name?: string;
+        businessName?: string;
+        isIdentityVerified?: boolean;
+      } | null;
+      const sid = seller?._id ? String(seller._id) : '';
+      const rStat = sellerRatingMap.get(sid);
+      const prevPrice =
+        typeof l.previousPrice === 'number' && l.previousPrice > l.price ? l.previousPrice : undefined;
+      const discountPct = prevPrice
+        ? Math.max(1, Math.min(99, Math.round(((prevPrice - l.price) / prevPrice) * 100)))
+        : undefined;
       return {
         id: String(l._id),
         title: l.title,
         price: l.price,
+        ...(prevPrice ? { previousPrice: prevPrice, discountPct } : {}),
         condition: l.condition,
         location: l.location,
         category: cat?.name || 'General',
@@ -553,22 +754,37 @@ router.post(
         image: Array.isArray(l.images) && l.images[0] ? l.images[0] : '',
         isFeatured: Boolean(l.isFeatured),
         views: l.views || 0,
+        sellerName: (seller?.businessName && seller.businessName.trim()) || seller?.name || 'Seller',
+        sellerVerified: Boolean(seller?.isIdentityVerified),
+        sellerRating: rStat ? rStat.avgRating : null,
+        sellerReviewCount: rStat ? rStat.reviewCount : 0,
       };
     });
 
     const listingById = new Map(safeListings.map((l) => [l.id, l]));
     const validListingIds = new Set(safeListings.map((l) => l.id));
     const validCategorySlugs = new Set(categories.map((c) => c.slug.toLowerCase()));
-    const bnUser = detectBangla(message);
+    const replyLang = detectReplyLang(message);
+    const bnUser = replyLang === 'bn';
 
-    // Rank top 30 listings most relevant to the user's message
+    // Rank top 35 listings most relevant to the user's message (handles price drops, Banglish, ratings, budget!)
     const rankedListings = [...safeListings]
       .sort((a, b) => scoreListingRelevance(b, message) - scoreListingRelevance(a, message))
-      .slice(0, 30);
+      .slice(0, 35);
 
     const matchedHeuristic = rankedListings
-      .filter((item) => scoreListingRelevance(item, message) >= 4)
-      .slice(0, 3);
+      .filter((item) => {
+        if (isGreeting(message)) return false;
+        if (isPriceDropQuery(message)) return (item.discountPct || 0) > 0;
+        if (isCheapestQuery(message)) return true;
+        return scoreListingRelevance(item, message) >= 4;
+      })
+      .sort((a, b) => {
+        if (isCheapestQuery(message) && !isPriceDropQuery(message)) return a.price - b.price;
+        if (isPriceDropQuery(message)) return (b.discountPct || 0) - (a.discountPct || 0);
+        return scoreListingRelevance(b, message) - scoreListingRelevance(a, message);
+      })
+      .slice(0, 4);
     const heuristicNav = detectRouteIntent(message, categories, matchedHeuristic, currentPath);
 
     const knowledgeBase = buildPlatformKnowledge(liveStats);
@@ -593,12 +809,14 @@ STRICT RESPONSE RULES:
    - If USER CURRENT PAGE already equals the destination (${currentPath || '/'}), set "navigateTo": null and kindly say you're already on that page (never say "taking you there now").
 6. For general platform questions, leave recommendedListingIds empty [] unless the user also asked for products.
 7. Be concise, warm, and scannable (2-3 short sentences max). When navigating, confirm briefly (e.g., "Sure, taking you to My Orders now!" / "অবশ্যই, আপনাকে Contact পেজে নিয়ে যাচ্ছি!").
-8. ALWAYS return valid JSON matching this exact schema (no markdown fences):
+8. Also include 2-3 short, genuinely useful "followUpChips" in the SAME language/script as the user so they can tap to explore deeper!
+9. ALWAYS return valid JSON matching this exact schema (no markdown fences):
 {
   "reply": "Your helpful answer in plain text",
   "recommendedListingIds": ["exact_id_1"],
   "suggestedCategories": ["Electronics"],
   "suggestedLinks": [{ "label": "Contact & Support", "href": "/contact" }],
+  "followUpChips": ["Show price drops", "How does 60s lock work?"],
   "navigateTo": "/contact"
 }
 
@@ -637,6 +855,7 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
           recommendedListingIds?: string[];
           suggestedCategories?: string[];
           suggestedLinks?: Array<{ label?: string; href?: string }>;
+          followUpChips?: string[];
           navigateTo?: string | null;
         };
 
@@ -690,6 +909,13 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
           });
         }
 
+        const verifiedFollowUps = Array.isArray(parsed.followUpChips)
+          ? parsed.followUpChips
+              .filter((c): c is string => typeof c === 'string' && c.trim().length > 1)
+              .map((c) => c.trim().slice(0, 48))
+              .slice(0, 3)
+          : [];
+
         return res.status(200).json({
           success: true,
           data: {
@@ -701,6 +927,10 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
               ? parsed.suggestedCategories.slice(0, 4)
               : [],
             suggestedLinks: verifiedLinks.slice(0, 3),
+            followUpChips:
+              verifiedFollowUps.length > 0
+                ? verifiedFollowUps
+                : buildFollowUpChips(replyLang, message, verifiedListings.length),
             navigateTo: safeNavigateTo,
             navigateLabel: safeNavigateTo
               ? getRouteLabel(safeNavigateTo, bnUser, categories)
@@ -713,11 +943,13 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
       }
     }
 
-    // Graceful bilingual deterministic fallback grounded strictly in live DB + site knowledge
+    // Graceful trilingual (EN / Banglish / বাংলা) deterministic fallback grounded strictly in live DB + site knowledge
     const fallbackReply = heuristicNav.navigateTo
-      ? bnUser
+      ? replyLang === 'bn'
         ? `অবশ্যই! আপনাকে ${getRouteLabel(heuristicNav.navigateTo, true, categories)} পেজে নিয়ে যাচ্ছি। নিচের লিংকেও ক্লিক করতে পারেন।`
-        : `Sure! Taking you to ${getRouteLabel(heuristicNav.navigateTo, false, categories)} now. You can also tap the button below anytime.`
+        : replyLang === 'banglish'
+          ? `Sure! Tomake ${getRouteLabel(heuristicNav.navigateTo, false, categories)} page e niye jachchi. Niche button eo click korte parbe!`
+          : `Sure! Taking you to ${getRouteLabel(heuristicNav.navigateTo, false, categories)} now. You can also tap the button below anytime.`
       : buildSmartFallbackReply(message, matchedHeuristic, categories, liveStats);
 
     return res.status(200).json({
@@ -727,6 +959,7 @@ ${JSON.stringify(rankedListings.map(({ image: _img, categorySlug: _slug, ...rest
         recommendations: matchedHeuristic,
         suggestedCategories: categories.slice(0, 4).map((c) => c.name),
         suggestedLinks: heuristicNav.suggestedLinks,
+        followUpChips: buildFollowUpChips(replyLang, message, matchedHeuristic.length),
         navigateTo: heuristicNav.navigateTo,
         navigateLabel: heuristicNav.navigateTo
           ? getRouteLabel(heuristicNav.navigateTo, bnUser, categories)
