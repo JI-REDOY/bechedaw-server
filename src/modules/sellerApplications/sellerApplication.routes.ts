@@ -5,6 +5,9 @@ import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { SellerApplicationModel } from './sellerApplication.model.js';
 import { UserModel } from '../users/user.model.js';
+import { ListingModel } from '../listings/listing.model.js';
+import { BrandPromotionModel } from '../brandPromotions/brandPromotion.model.js';
+import { invalidateCachePrefix } from '../../utils/cache.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { AppError } from '../../utils/appError.js';
 import { proxyDocumentResponse } from '../../config/cloudinary.js';
@@ -169,8 +172,19 @@ router.patch(
           }
         }
       } else {
-        if (applicant.role === 'seller') {
+        // Rejected applicants stay Buyers (preserving any existing NID verified badge!) so they can re-apply later
+        if (applicant.role !== 'admin') {
+          applicant.role = 'user';
           applicant.sellerStatus = 'rejected';
+          await ListingModel.updateMany(
+            { sellerId: applicant._id, status: { $in: ['approved', 'active'] } },
+            { $set: { status: 'pending', isFeatured: false, reservedBy: null, reservedUntil: null } },
+          );
+          await BrandPromotionModel.updateMany(
+            { sellerId: applicant._id, status: 'active' },
+            { $set: { isPaused: true } },
+          );
+          invalidateCachePrefix('listings:', 'categories:');
         }
       }
       await applicant.save();
@@ -186,7 +200,7 @@ router.patch(
         message:
           status === 'approved'
             ? `Your store "${appDoc.businessName}" is now verified! You can start listing products on Bechedaw.com.`
-            : `Your seller application for "${appDoc.businessName}" was rejected.${rejectionReason ? ` Reason: ${rejectionReason}` : ''}`,
+            : `Your seller application for "${appDoc.businessName}" was rejected. Your account remains active as a Buyer, and you can re-apply anytime.${rejectionReason ? ` Reason: ${rejectionReason}` : ''}`,
         link: status === 'approved' ? '/dashboard/seller' : '/dashboard/user/become-seller',
         sendEmail: true,
       });

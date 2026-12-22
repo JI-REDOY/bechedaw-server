@@ -42,6 +42,8 @@ export interface IOrder extends Document {
   timeline: IOrderTimelineEntry[];
   refundRequested: boolean;
   refundReason?: string;
+  refundedAt?: Date | null;
+  refundTransactionId?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -87,6 +89,8 @@ const orderSchema = new Schema<IOrder>(
     ],
     refundRequested: { type: Boolean, default: false },
     refundReason: { type: String, default: '' },
+    refundedAt: { type: Date, default: null },
+    refundTransactionId: { type: String, default: '' },
   },
   { timestamps: true, collection: 'orders' },
 );

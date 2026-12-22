@@ -8,12 +8,20 @@ import { UserModel } from './user.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { OrderModel } from '../orders/order.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
+import { NotificationModel } from '../notifications/notification.model.js';
+import { BrandPromotionModel } from '../brandPromotions/brandPromotion.model.js';
+import { ConversationModel, MessageModel } from '../chat/chat.model.js';
+import { getMongoDb } from '../../config/db.js';
+import { invalidateCachePrefix } from '../../utils/cache.js';
 import { safeContainsRegex } from '../../utils/security.js';
 import { AppError } from '../../utils/appError.js';
 import { proxyDocumentResponse } from '../../config/cloudinary.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { getSocketIO } from '../chat/chat.socket.js';
-import { syncSellerApplicationDecision } from '../sellerApplications/sellerApplication.model.js';
+import {
+  SellerApplicationModel,
+  syncSellerApplicationDecision,
+} from '../sellerApplications/sellerApplication.model.js';
 
 const router = Router();
 
@@ -313,7 +321,7 @@ router.patch(
   }),
 );
 
-// Get user wishlist populated with active listings
+// Get user wishlist populated with active listings & seller ratings
 router.get(
   '/wishlist',
   requireAuth,
@@ -322,10 +330,56 @@ router.get(
       path: 'wishlist',
       populate: [
         { path: 'categoryId', select: 'name slug' },
-        { path: 'sellerId', select: 'name businessName profileImage sellerStatus' },
+        { path: 'sellerId', select: 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus' },
       ],
     });
-    res.json({ success: true, data: user?.wishlist || [] });
+    const rawItems = ((user?.wishlist || []) as unknown as Array<Record<string, unknown> & { toObject?: () => Record<string, unknown>; sellerId?: unknown }>).filter(
+      (item) => item && typeof item === 'object' && '_id' in item,
+    );
+
+    const sellerIds = Array.from(
+      new Set(
+        rawItems
+          .map((item) => {
+            const seller = item.sellerId as { _id?: unknown } | string | null | undefined;
+            const id = seller && typeof seller === 'object' ? seller._id : seller;
+            return id ? String(id) : '';
+          })
+          .filter((id) => mongoose.Types.ObjectId.isValid(id)),
+      ),
+    ).map((id) => new mongoose.Types.ObjectId(id));
+
+    const ratingMap = new Map<string, { avgRating: number; reviewCount: number }>();
+    if (sellerIds.length > 0) {
+      const stats = await ReviewModel.aggregate<{
+        _id: mongoose.Types.ObjectId;
+        avgRating: number;
+        reviewCount: number;
+      }>([
+        { $match: { sellerId: { $in: sellerIds } } },
+        { $group: { _id: '$sellerId', avgRating: { $avg: '$rating' }, reviewCount: { $sum: 1 } } },
+      ]);
+      for (const s of stats) {
+        ratingMap.set(String(s._id), {
+          avgRating: Math.round(s.avgRating * 10) / 10,
+          reviewCount: s.reviewCount,
+        });
+      }
+    }
+
+    const enriched = rawItems.map((item) => {
+      const obj = typeof item.toObject === 'function' ? item.toObject() : item;
+      const seller = obj.sellerId as { _id?: unknown } | string | null | undefined;
+      const sid = seller && typeof seller === 'object' ? String(seller._id || '') : String(seller || '');
+      const stat = ratingMap.get(sid);
+      return {
+        ...obj,
+        sellerRating: stat ? stat.avgRating : null,
+        sellerReviewCount: stat ? stat.reviewCount : 0,
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   }),
 );
 
@@ -486,6 +540,55 @@ router.patch(
   }),
 );
 
+// Admin: demote seller back to buyer (preserves NID identity verification status so they stay a Verified Buyer and can re-apply later!)
+router.patch(
+  '/admin/:id/demote-buyer',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const target = await UserModel.findById(req.params.id);
+    if (!target) throw new AppError(404, 'User not found.');
+    if (target.role === 'admin') throw new AppError(400, 'Cannot modify admin role.');
+
+    const wasVerified = Boolean(target.isIdentityVerified);
+    target.role = 'user';
+    target.sellerStatus = null;
+    // Intentionally preserve isIdentityVerified, verificationStatus, identityVerifiedAt, nidNumber, nidDocumentUrl
+    await target.save();
+    invalidateAuthUserCache(target._id.toString());
+
+    // Pause active listings so a buyer account doesn't receive new orders it cannot manage
+    await ListingModel.updateMany(
+      { sellerId: target._id, status: { $in: ['approved', 'active'] } },
+      { $set: { status: 'pending', isFeatured: false, reservedBy: null, reservedUntil: null } },
+    );
+    await BrandPromotionModel.updateMany(
+      { sellerId: target._id, status: 'active' },
+      { $set: { isPaused: true } },
+    );
+    invalidateCachePrefix('listings:', 'categories:');
+
+    await createNotification({
+      userId: target._id,
+      type: 'system',
+      title: 'Account Switched to Buyer',
+      message: wasVerified
+        ? 'An administrator switched your account back to a Verified Buyer. Your NID Verified badge remains active, and you can re-apply to become a seller anytime.'
+        : 'An administrator switched your account to a Buyer. You can apply to become a seller anytime from your dashboard.',
+      link: '/dashboard/user/become-seller',
+      sendEmail: true,
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: wasVerified
+        ? 'Seller switched to Verified Buyer. They can re-apply anytime.'
+        : 'Seller switched back to Buyer.',
+      data: target,
+    });
+  }),
+);
+
 // Admin: directly approve/reject/suspend seller status
 router.patch(
   '/admin/:id/seller-status',
@@ -503,8 +606,23 @@ router.patch(
       throw new AppError(400, 'Cannot change seller status of an admin account.');
     }
 
-    target.role = 'seller';
-    target.sellerStatus = status;
+    if (status === 'rejected') {
+      // Rejected sellers are kept as Buyers (preserving any verified NID badge) so they can re-apply later
+      target.role = 'user';
+      target.sellerStatus = 'rejected';
+      await ListingModel.updateMany(
+        { sellerId: target._id, status: { $in: ['approved', 'active'] } },
+        { $set: { status: 'pending', isFeatured: false, reservedBy: null, reservedUntil: null } },
+      );
+      await BrandPromotionModel.updateMany(
+        { sellerId: target._id, status: 'active' },
+        { $set: { isPaused: true } },
+      );
+      invalidateCachePrefix('listings:', 'categories:');
+    } else {
+      target.role = 'seller';
+      target.sellerStatus = status;
+    }
     await target.save();
     invalidateAuthUserCache(target._id.toString());
 
@@ -529,13 +647,107 @@ router.patch(
         message:
           status === 'approved'
             ? 'Congratulations! Your seller account is approved. You can now list products on Bechedaw.com.'
-            : 'Your seller account status has been set to rejected by an administrator.',
+            : 'Your seller application was rejected. Your account remains active as a Buyer, and you can re-apply anytime.',
         link: status === 'approved' ? '/dashboard/seller' : '/dashboard/user/become-seller',
         sendEmail: true,
       });
     }
 
-    res.json({ success: true, message: `Seller status updated to ${status}.`, data: target });
+    res.json({
+      success: true,
+      message:
+        status === 'rejected'
+          ? 'Seller rejected and kept as Buyer.'
+          : `Seller status updated to ${status}.`,
+      data: target,
+    });
+  }),
+);
+
+// Admin: permanently delete a buyer or seller account (cleans auth sessions, apps, notifications, unsold listings)
+router.delete(
+  '/admin/:id',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError(400, 'Invalid user ID.');
+    }
+
+    const target = await UserModel.findById(id);
+    if (!target) throw new AppError(404, 'User not found.');
+    if (target.role === 'admin') {
+      throw new AppError(400, 'Admin accounts cannot be deleted.');
+    }
+    if (target._id.toString() === req.user!._id.toString()) {
+      throw new AppError(400, 'You cannot delete your own account.');
+    }
+
+    const targetObjectId = target._id;
+    const targetIdStr = targetObjectId.toString();
+
+    // Remove seller's listings cleanly: keep records referenced by orders (marked hidden/rejected), delete unused listings
+    const sellerListings = await ListingModel.find({ sellerId: targetObjectId }).select('_id');
+    const sellerListingIds = sellerListings.map((l) => l._id);
+    if (sellerListingIds.length > 0) {
+      await UserModel.updateMany(
+        { wishlist: { $in: sellerListingIds } },
+        { $pull: { wishlist: { $in: sellerListingIds } } },
+      );
+      const orderedListingIds = new Set(
+        (await OrderModel.distinct('listingId', { listingId: { $in: sellerListingIds } })).map((v) =>
+          String(v),
+        ),
+      );
+      const deletableIds = sellerListingIds.filter((lid) => !orderedListingIds.has(String(lid)));
+      const retainIds = sellerListingIds.filter((lid) => orderedListingIds.has(String(lid)));
+      if (deletableIds.length > 0) {
+        await ListingModel.deleteMany({ _id: { $in: deletableIds } });
+      }
+      if (retainIds.length > 0) {
+        await ListingModel.updateMany(
+          { _id: { $in: retainIds } },
+          { $set: { status: 'rejected', isFeatured: false, reservedBy: null, reservedUntil: null } },
+        );
+      }
+    }
+
+    // Pause/expire active brand promotions & clean private data
+    await BrandPromotionModel.updateMany(
+      { sellerId: targetObjectId },
+      { $set: { isPaused: true, status: 'expired' } },
+    );
+    await SellerApplicationModel.deleteMany({ userId: targetObjectId });
+    await NotificationModel.deleteMany({ userId: targetObjectId });
+
+    // Delete chat conversations involving this user
+    const convIds = await ConversationModel.find({ participants: targetObjectId }).distinct('_id');
+    if (convIds.length > 0) {
+      await MessageModel.deleteMany({ conversationId: { $in: convIds } });
+      await ConversationModel.deleteMany({ _id: { $in: convIds } });
+    }
+
+    // Delete BetterAuth sessions & linked accounts
+    try {
+      const db = getMongoDb();
+      const userIdMatch = { $in: [targetObjectId, targetIdStr] };
+      await Promise.all([
+        db.collection('session').deleteMany({ userId: userIdMatch }),
+        db.collection('account').deleteMany({ userId: userIdMatch }),
+      ]);
+    } catch {
+      // Non-fatal fallback if native collection isn't populated
+    }
+
+    await UserModel.findByIdAndDelete(targetObjectId);
+    invalidateAuthUserCache(targetIdStr);
+    invalidateCachePrefix('listings:', 'categories:');
+
+    res.json({
+      success: true,
+      message: `${target.name} has been deleted permanently.`,
+    });
   }),
 );
 

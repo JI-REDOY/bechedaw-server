@@ -51,7 +51,11 @@ router.post(
     }
 
     const seller = await UserModel.findById(listing.sellerId).select('isBanned role sellerStatus');
-    if (!seller || seller.isBanned || (seller.role === 'seller' && seller.sellerStatus !== 'approved')) {
+    if (
+      !seller ||
+      seller.isBanned ||
+      (seller.role !== 'admin' && (seller.role !== 'seller' || seller.sellerStatus !== 'approved'))
+    ) {
       throw new AppError(400, 'This seller is currently not accepting orders.');
     }
 
@@ -255,39 +259,57 @@ router.get(
 
     if (!order) throw new AppError(404, 'Order not found.');
 
-    const buyer = order.buyerId as unknown as { _id: mongoose.Types.ObjectId; name: string; email: string };
+    const buyer = order.buyerId as unknown as {
+      _id: mongoose.Types.ObjectId;
+      name: string;
+      email: string;
+    } | null;
     const seller = order.sellerId as unknown as {
       _id: mongoose.Types.ObjectId;
       name: string;
       businessName?: string;
       email: string;
-    };
+    } | null;
     const uid = req.user!._id.toString();
 
-    if (uid !== buyer._id.toString() && uid !== seller._id.toString() && req.user!.role !== 'admin') {
+    if (
+      uid !== buyer?._id?.toString() &&
+      uid !== seller?._id?.toString() &&
+      req.user!.role !== 'admin'
+    ) {
       throw new AppError(403, 'Forbidden: Cannot download another user’s receipt.');
     }
-    if (order.paymentStatus !== 'paid') {
-      throw new AppError(400, 'Receipts are only available for paid orders.');
+    if (!['paid', 'refunded'].includes(order.paymentStatus)) {
+      throw new AppError(400, 'Receipts are only available for paid or refunded orders.');
     }
 
-    const payment = await PaymentModel.findOne({ orderId: order._id, status: 'paid' }).sort({
-      createdAt: -1,
-    });
+    const payment = await PaymentModel.findOne({
+      orderId: order._id,
+      status: { $in: ['paid', 'refunded'] },
+    }).sort({ createdAt: -1 });
+
+    const isRefunded = order.paymentStatus === 'refunded' || order.status === 'refunded';
+    const refundEntry = order.timeline?.find((t: { status: string; at: Date }) => t.status === 'refunded');
 
     streamOrderReceiptPdf(res, {
       orderId: order._id.toString(),
       transactionId: payment?.transactionId || `ORDER-${order._id.toString().slice(-8)}`,
       method: payment?.method || 'online',
-      paidAt: payment?.createdAt || order.updatedAt,
-      buyerName: buyer.name,
-      buyerEmail: buyer.email,
-      sellerName: seller.businessName || seller.name,
-      sellerEmail: seller.email,
+      paidAt: payment?.createdAt || order.createdAt || order.updatedAt,
+      buyerName: buyer?.name || order.shippingAddress.fullName || 'Deleted Buyer',
+      buyerEmail: buyer?.email || '—',
+      sellerName: seller?.businessName || seller?.name || 'Deleted Seller',
+      sellerEmail: seller?.email || '—',
       shippingAddress: order.shippingAddress,
       itemTitle: order.listingSnapshot.title,
       itemCondition: order.listingSnapshot.condition,
       amount: order.amount,
+      isRefunded,
+      refundedAt: isRefunded ? order.refundedAt || refundEntry?.at || order.updatedAt : null,
+      refundReason: isRefunded ? order.refundReason || '' : '',
+      refundTransactionId: isRefunded
+        ? order.refundTransactionId || `REF-${order._id.toString().slice(-8).toUpperCase()}`
+        : '',
     });
   }),
 );
@@ -308,8 +330,8 @@ router.get(
 
     if (!order) throw new AppError(404, 'Order not found.');
 
-    const buyerId = (order.buyerId as unknown as { _id: mongoose.Types.ObjectId })._id.toString();
-    const sellerId = (order.sellerId as unknown as { _id: mongoose.Types.ObjectId })._id.toString();
+    const buyerId = (order.buyerId as unknown as { _id?: mongoose.Types.ObjectId } | null)?._id?.toString() || '';
+    const sellerId = (order.sellerId as unknown as { _id?: mongoose.Types.ObjectId } | null)?._id?.toString() || '';
     const uid = req.user!._id.toString();
 
     if (uid !== buyerId && uid !== sellerId && req.user!.role !== 'admin') {
@@ -501,14 +523,18 @@ router.patch(
       throw new AppError(400, 'Only paid orders can be refunded.');
     }
 
+    const refundRef = `REF-${order._id.toString().slice(-6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
+    const refundedAt = new Date();
     order.status = 'refunded';
     order.paymentStatus = 'refunded';
     order.refundRequested = false;
+    order.refundedAt = refundedAt;
+    order.refundTransactionId = refundRef;
     order.refundReason = optionalText(req.body.reason, 500) || order.refundReason || 'Refund processed by admin.';
     order.timeline.push({
       status: 'refunded',
-      note: order.refundReason,
-      at: new Date(),
+      note: `${order.refundReason} (Ref: ${refundRef})`,
+      at: refundedAt,
     });
     await order.save();
 

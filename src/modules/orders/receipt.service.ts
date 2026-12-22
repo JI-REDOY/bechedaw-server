@@ -20,59 +20,95 @@ export interface ReceiptPayload {
   itemTitle: string;
   itemCondition: string;
   amount: number;
+  isRefunded?: boolean;
+  refundedAt?: Date | null;
+  refundReason?: string;
+  refundTransactionId?: string;
 }
 
 export function streamOrderReceiptPdf(res: Response, data: ReceiptPayload) {
   const doc = new PDFDocument({ size: 'A4', margin: 48 });
+  const isRefunded = Boolean(data.isRefunded);
+  const filePrefix = isRefunded ? 'bechedaw-refund' : 'bechedaw-receipt';
+  const headerColor = isRefunded ? '#7F1D1D' : '#0E5A46';
+  const accentTextColor = isRefunded ? '#FECACA' : '#D1FAE5';
+  const badgeText = isRefunded ? 'REFUND RECEIPT' : 'PAID RECEIPT';
+  const statusText = isRefunded ? 'REFUNDED' : 'VERIFIED PAID';
+  const totalBoxBg = isRefunded ? '#FEF2F2' : '#E6F2EE';
+  const totalLabel = isRefunded ? 'TOTAL REFUNDED' : 'TOTAL PAID';
 
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename="bechedaw-receipt-${data.orderId.slice(-8)}.pdf"`,
+    `attachment; filename="${filePrefix}-${data.orderId.slice(-8)}.pdf"`,
   );
 
   doc.pipe(res);
 
   // Brand Header Band
-  doc.rect(0, 0, doc.page.width, 96).fill('#0E5A46');
+  doc.rect(0, 0, doc.page.width, 96).fill(headerColor);
   doc.fillColor('#FFFFFF').fontSize(24).font('Helvetica-Bold').text('Bechedaw.com', 48, 30);
   doc
-    .fillColor('#D1FAE5')
+    .fillColor(accentTextColor)
     .fontSize(10)
     .font('Helvetica')
-    .text('Verified Community Buy & Sell Marketplace — Official Payment Receipt', 48, 60);
+    .text(
+      isRefunded
+        ? 'Verified Community Buy & Sell Marketplace — Official Refund Memo'
+        : 'Verified Community Buy & Sell Marketplace — Official Payment Receipt',
+      48,
+      60,
+    );
 
   doc
     .fillColor('#FFFFFF')
     .fontSize(12)
     .font('Helvetica-Bold')
-    .text('PAID RECEIPT', doc.page.width - 170, 38, { width: 122, align: 'right' });
+    .text(badgeText, doc.page.width - 180, 38, { width: 132, align: 'right' });
 
   doc.moveDown(3);
 
   // Meta Info Box
   const metaY = 122;
-  doc.roundedRect(48, metaY, doc.page.width - 96, 78, 8).fillAndStroke('#F7F5F0', '#E4DFD4');
+  const metaHeight = isRefunded ? 98 : 78;
+  doc.roundedRect(48, metaY, doc.page.width - 96, metaHeight, 8).fillAndStroke('#F7F5F0', '#E4DFD4');
   doc.fillColor('#141917').fontSize(10).font('Helvetica-Bold');
   doc.text('Order ID:', 64, metaY + 14);
-  doc.text('Transaction ID:', 64, metaY + 34);
+  doc.text(isRefunded ? 'Original TXN:' : 'Transaction ID:', 64, metaY + 34);
   doc.text('Payment Method:', 64, metaY + 54);
+  if (isRefunded) {
+    doc.text('Refund Ref:', 64, metaY + 74);
+  }
 
   doc.font('Helvetica').fillColor('#5B645F');
   doc.text(data.orderId, 175, metaY + 14);
   doc.text(data.transactionId, 175, metaY + 34);
   doc.text(data.method.toUpperCase(), 175, metaY + 54);
+  if (isRefunded) {
+    doc.fillColor('#7F1D1D').font('Helvetica-Bold').text(data.refundTransactionId || `REF-${data.orderId.slice(-8).toUpperCase()}`, 175, metaY + 74);
+  }
 
   doc.font('Helvetica-Bold').fillColor('#141917');
-  doc.text('Date:', 360, metaY + 14);
-  doc.text('Status:', 360, metaY + 34);
+  doc.text('Paid Date:', 355, metaY + 14);
+  doc.text('Status:', 355, metaY + 34);
+  if (isRefunded) {
+    doc.text('Refunded:', 355, metaY + 54);
+  }
   doc.font('Helvetica').fillColor('#5B645F');
   doc.text(data.paidAt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), 420, metaY + 14);
-  doc.fillColor('#0E5A46').font('Helvetica-Bold').text('VERIFIED PAID', 420, metaY + 34);
+  doc.fillColor(headerColor).font('Helvetica-Bold').text(statusText, 420, metaY + 34);
+  if (isRefunded) {
+    const rDate = data.refundedAt || new Date();
+    doc.fillColor('#5B645F').font('Helvetica').text(
+      rDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      420,
+      metaY + 54,
+    );
+  }
 
   // Buyer & Seller Columns
-  const partyY = 224;
-  doc.fillColor('#0E5A46').fontSize(11).font('Helvetica-Bold').text('BUYER & SHIPPING', 48, partyY);
+  const partyY = isRefunded ? 244 : 224;
+  doc.fillColor(headerColor).fontSize(11).font('Helvetica-Bold').text('BUYER & SHIPPING', 48, partyY);
   doc.fillColor('#141917').fontSize(10).font('Helvetica-Bold').text(data.buyerName, 48, partyY + 18);
   doc.fillColor('#5B645F').font('Helvetica').text(data.buyerEmail, 48, partyY + 33);
   doc.text(
@@ -83,12 +119,12 @@ export function streamOrderReceiptPdf(res: Response, data: ReceiptPayload) {
   );
   doc.text(`Phone: ${data.shippingAddress.phone}`, 48, partyY + 76);
 
-  doc.fillColor('#0E5A46').fontSize(11).font('Helvetica-Bold').text('VERIFIED SELLER', 320, partyY);
+  doc.fillColor(headerColor).fontSize(11).font('Helvetica-Bold').text('VERIFIED SELLER', 320, partyY);
   doc.fillColor('#141917').fontSize(10).font('Helvetica-Bold').text(data.sellerName, 320, partyY + 18);
   doc.fillColor('#5B645F').font('Helvetica').text(data.sellerEmail, 320, partyY + 33);
 
   // Item Table
-  const tableY = 335;
+  const tableY = isRefunded ? 355 : 335;
   doc.rect(48, tableY, doc.page.width - 96, 28).fill('#10211B');
   doc.fillColor('#FFFFFF').fontSize(10).font('Helvetica-Bold');
   doc.text('ITEM DESCRIPTION', 60, tableY + 9);
@@ -99,19 +135,31 @@ export function streamOrderReceiptPdf(res: Response, data: ReceiptPayload) {
   doc.fillColor('#141917').fontSize(10).font('Helvetica-Bold').text(data.itemTitle, 60, tableY + 42, { width: 255 });
   doc.fillColor('#5B645F').font('Helvetica').text(data.itemCondition.toUpperCase(), 330, tableY + 42);
   doc
-    .fillColor('#0E5A46')
+    .fillColor(headerColor)
     .font('Helvetica-Bold')
     .text(`BDT ${data.amount.toLocaleString('en-IN')}`, 430, tableY + 42, { width: 105, align: 'right' });
 
+  // Refund Reason Note (if refunded)
+  if (isRefunded && data.refundReason) {
+    const reasonY = tableY + 96;
+    doc.roundedRect(48, reasonY, 255, 48, 8).fillAndStroke('#FEF2F2', '#FECACA');
+    doc.fillColor('#7F1D1D').fontSize(8.5).font('Helvetica-Bold').text('REFUND REASON', 60, reasonY + 10);
+    doc.fillColor('#450A0A').fontSize(9).font('Helvetica').text(data.refundReason, 60, reasonY + 23, { width: 230, height: 22 });
+  }
+
   // Total Row
   const totalY = tableY + 96;
-  doc.roundedRect(320, totalY, doc.page.width - 368, 44, 8).fill('#E6F2EE');
-  doc.fillColor('#141917').fontSize(11).font('Helvetica-Bold').text('TOTAL PAID', 336, totalY + 15);
+  doc.roundedRect(320, totalY, doc.page.width - 368, 44, 8).fill(totalBoxBg);
   doc
-    .fillColor('#0E5A46')
-    .fontSize(14)
+    .fillColor('#141917')
+    .fontSize(isRefunded ? 9.5 : 10.5)
     .font('Helvetica-Bold')
-    .text(`BDT ${data.amount.toLocaleString('en-IN')}`, 425, totalY + 13, { width: 110, align: 'right' });
+    .text(totalLabel, 332, totalY + 16, { width: 102, lineBreak: false });
+  doc
+    .fillColor(headerColor)
+    .fontSize(12.5)
+    .font('Helvetica-Bold')
+    .text(`BDT ${data.amount.toLocaleString('en-IN')}`, 428, totalY + 14, { width: 108, align: 'right' });
 
   // Footer Note
   doc
@@ -119,7 +167,9 @@ export function streamOrderReceiptPdf(res: Response, data: ReceiptPayload) {
     .fontSize(9)
     .font('Helvetica')
     .text(
-      'This receipt was generated electronically by Bechedaw.com after server-side payment verification. Keep this document for order tracking and buyer protection.',
+      isRefunded
+        ? 'This official refund memo was generated electronically by Bechedaw.com after administrator approval. Keep this document for your refund tracking and records.'
+        : 'This receipt was generated electronically by Bechedaw.com after server-side payment verification. Keep this document for order tracking and buyer protection.',
       48,
       doc.page.height - 90,
       { width: doc.page.width - 96, align: 'center' },
