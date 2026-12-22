@@ -498,15 +498,27 @@ router.get(
     // Merge monthly order/revenue & listing trends by label
     const trendMap = new Map<
       string,
-      { label: string; orders: number; revenue: number; listings: number }
+      { label: string; sortKey: number; orders: number; revenue: number; listings: number }
     >();
     for (const m of monthlyOrdersAgg) {
       const label = formatMonthLabel(m.year, m.month);
-      trendMap.set(label, { label, orders: m.orders, revenue: m.revenue, listings: 0 });
+      trendMap.set(label, {
+        label,
+        sortKey: m.year * 12 + m.month,
+        orders: m.orders,
+        revenue: m.revenue,
+        listings: 0,
+      });
     }
     for (const m of monthlyListingsAgg) {
       const label = formatMonthLabel(m.year, m.month);
-      const curr = trendMap.get(label) || { label, orders: 0, revenue: 0, listings: 0 };
+      const curr = trendMap.get(label) || {
+        label,
+        sortKey: m.year * 12 + m.month,
+        orders: 0,
+        revenue: 0,
+        listings: 0,
+      };
       curr.listings = m.listings;
       trendMap.set(label, curr);
     }
@@ -533,7 +545,9 @@ router.get(
         },
         listingStatusDistribution: listingStatusAgg,
         popularCategories: popularCategoriesAgg,
-        monthlyTrends: Array.from(trendMap.values()),
+        monthlyTrends: Array.from(trendMap.values())
+          .sort((a, b) => a.sortKey - b.sortKey)
+          .map(({ sortKey: _sortKey, ...rest }) => rest),
         sellerApplicationTrends: sellerAppTrendsAgg.map((t) => ({
           label: formatMonthLabel(t.year, t.month),
           status: t.status,

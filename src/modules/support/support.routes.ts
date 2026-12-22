@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
 import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { safeContainsRegex } from '../../utils/security.js';
 import { AppError } from '../../utils/appError.js';
 import { sendEmailNotification } from '../../utils/email.js';
 import { UserModel } from '../users/user.model.js';
@@ -224,7 +225,7 @@ router.get(
       filter.topic = topic;
     }
     if (search && typeof search === 'string' && search.trim()) {
-      const rx = new RegExp(search.trim(), 'i');
+      const rx = safeContainsRegex(search);
       filter.$or = [{ name: rx }, { email: rx }, { subject: rx }, { message: rx }];
     }
 
@@ -377,7 +378,7 @@ router.get(
     const { search } = req.query;
     const filter: Record<string, unknown> = {};
     if (search && typeof search === 'string' && search.trim()) {
-      filter.email = new RegExp(search.trim(), 'i');
+      filter.email = safeContainsRegex(search);
     }
 
     const [subscribers, total] = await Promise.all([

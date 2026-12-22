@@ -14,6 +14,8 @@ import { PaymentModel } from '../payments/payment.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { streamOrderReceiptPdf } from './receipt.service.js';
+import { escapeRegex, optionalText, parseDateParam, safeContainsRegex } from '../../utils/security.js';
+import { UserModel } from '../users/user.model.js';
 import { AppError } from '../../utils/appError.js';
 
 const router = Router();
@@ -46,6 +48,11 @@ router.post(
 
     if (listing.sellerId.toString() === buyer._id.toString()) {
       throw new AppError(400, 'You cannot purchase your own listing.');
+    }
+
+    const seller = await UserModel.findById(listing.sellerId).select('isBanned role sellerStatus');
+    if (!seller || seller.isBanned || (seller.role === 'seller' && seller.sellerStatus !== 'approved')) {
+      throw new AppError(400, 'This seller is currently not accepting orders.');
     }
 
     // Prevent ordering an item that already has a paid order
@@ -153,24 +160,44 @@ router.get(
     if (status && typeof status === 'string') filter.status = status;
     if (paymentStatus && typeof paymentStatus === 'string') filter.paymentStatus = paymentStatus;
 
-    if (fromDate || toDate) {
+    const from = parseDateParam(fromDate);
+    const to = parseDateParam(toDate);
+    if (from || to) {
       const dateQuery: Record<string, Date> = {};
-      if (fromDate && typeof fromDate === 'string') dateQuery.$gte = new Date(fromDate);
-      if (toDate && typeof toDate === 'string') dateQuery.$lte = new Date(toDate);
+      if (from) dateQuery.$gte = from;
+      if (to) dateQuery.$lte = to;
       filter.createdAt = dateQuery;
     }
 
     if (search && typeof search === 'string' && search.trim()) {
-      const trimmed = search.trim();
-      if (mongoose.Types.ObjectId.isValid(trimmed)) {
+      const trimmed = search.trim().replace(/^#/, '');
+      if (/^[a-f0-9]{24}$/i.test(trimmed)) {
         filter._id = new mongoose.Types.ObjectId(trimmed);
       } else {
-        const rx = new RegExp(trimmed, 'i');
-        filter.$or = [
+        const rx = safeContainsRegex(trimmed);
+        // "Search by order ID or user": match buyer/seller name or email as well as order fields
+        const matchedUsers = await UserModel.find({ $or: [{ name: rx }, { email: rx }, { businessName: rx }] })
+          .select('_id')
+          .limit(200)
+          .lean<{ _id: mongoose.Types.ObjectId }[]>();
+        const userIds = matchedUsers.map((u) => u._id);
+        const orConditions: Record<string, unknown>[] = [
           { 'listingSnapshot.title': rx },
           { 'shippingAddress.fullName': rx },
           { 'shippingAddress.city': rx },
         ];
+        if (userIds.length > 0) {
+          orConditions.push({ buyerId: { $in: userIds } }, { sellerId: { $in: userIds } });
+        }
+        // Short order ID (e.g. last 6–8 chars shown in the UI)
+        if (/^[a-f0-9]{4,23}$/i.test(trimmed)) {
+          orConditions.push({
+            $expr: {
+              $regexMatch: { input: { $toString: '$_id' }, regex: escapeRegex(trimmed), options: 'i' },
+            },
+          });
+        }
+        filter.$or = orConditions;
       }
     }
 
@@ -305,7 +332,7 @@ router.patch(
     order.status = 'shipped';
     order.timeline.push({
       status: 'shipped',
-      note: req.body.note || 'Item dispatched by seller.',
+      note: optionalText(req.body.note) || 'Item dispatched by seller.',
       at: new Date(),
     });
     await order.save();
@@ -342,8 +369,18 @@ router.patch(
     if (order.paymentStatus !== 'paid') {
       throw new AppError(400, 'Unpaid orders cannot be marked as delivered.');
     }
-    if (!['shipped', 'confirmed'].includes(order.status)) {
-      throw new AppError(400, `Cannot mark order as delivered from status "${order.status}".`);
+    // Buyers/sellers can confirm delivery only after the item ships; admins may resolve disputes from "confirmed"
+    const deliverableStatuses = isAdmin ? ['shipped', 'confirmed'] : ['shipped'];
+    if (!deliverableStatuses.includes(order.status)) {
+      throw new AppError(
+        400,
+        order.status === 'confirmed'
+          ? 'The seller must mark this order as shipped before it can be marked as delivered.'
+          : `Cannot mark order as delivered from status "${order.status}".`,
+      );
+    }
+    if (isSeller && !isBuyer && !isAdmin && req.user!.sellerStatus !== 'approved') {
+      throw new AppError(403, 'Your seller account must be approved to update sales.');
     }
 
     order.status = 'delivered';
@@ -393,7 +430,7 @@ router.patch(
     order.status = 'cancelled';
     order.timeline.push({
       status: 'cancelled',
-      note: req.body.reason || 'Cancelled by buyer before payment.',
+      note: optionalText(req.body.reason) || 'Cancelled by buyer before payment.',
       at: new Date(),
     });
     await order.save();
@@ -418,7 +455,7 @@ router.post(
     }
 
     order.refundRequested = true;
-    order.refundReason = req.body.reason || 'Buyer requested refund.';
+    order.refundReason = optionalText(req.body.reason, 500) || 'Buyer requested refund.';
     order.timeline.push({
       status: 'refund_requested',
       note: order.refundReason,
@@ -446,7 +483,7 @@ router.patch(
     order.status = 'refunded';
     order.paymentStatus = 'refunded';
     order.refundRequested = false;
-    order.refundReason = req.body.reason || order.refundReason || 'Refund processed by admin.';
+    order.refundReason = optionalText(req.body.reason, 500) || order.refundReason || 'Refund processed by admin.';
     order.timeline.push({
       status: 'refunded',
       note: order.refundReason,

@@ -8,10 +8,12 @@ import { UserModel } from './user.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { OrderModel } from '../orders/order.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
+import { safeContainsRegex } from '../../utils/security.js';
 import { AppError } from '../../utils/appError.js';
 import { proxyDocumentResponse } from '../../config/cloudinary.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { getSocketIO } from '../chat/chat.socket.js';
+import { syncSellerApplicationDecision } from '../sellerApplications/sellerApplication.model.js';
 
 const router = Router();
 
@@ -379,7 +381,7 @@ router.get(
     if (role && typeof role === 'string') filter.role = role;
     if (sellerStatus && typeof sellerStatus === 'string') filter.sellerStatus = sellerStatus;
     if (search && typeof search === 'string' && search.trim()) {
-      const rx = new RegExp(search.trim(), 'i');
+      const rx = safeContainsRegex(search);
       filter.$or = [{ name: rx }, { email: rx }, { businessName: rx }];
     }
 
@@ -432,7 +434,7 @@ router.patch(
       throw new AppError(400, 'Admin accounts cannot be banned.');
     }
 
-    target.isBanned = typeof req.body.isBanned === 'boolean' ? req.body.isBanned : !target.isBanned;
+    target.isBanned = typeof req.body?.isBanned === 'boolean' ? req.body.isBanned : !target.isBanned;
     await target.save();
     invalidateAuthUserCache(target._id.toString());
 
@@ -458,6 +460,13 @@ router.patch(
     target.sellerStatus = 'approved';
     await target.save();
     invalidateAuthUserCache(target._id.toString());
+    await syncSellerApplicationDecision({
+      userId: target._id,
+      status: 'approved',
+      reviewedBy: req.user!._id,
+      businessName: target.businessName || target.name,
+      businessDescription: target.businessDescription,
+    });
 
     await createNotification({
       userId: target._id,
@@ -490,11 +499,24 @@ router.patch(
 
     const target = await UserModel.findById(req.params.id);
     if (!target) throw new AppError(404, 'Seller not found.');
+    if (target.role === 'admin') {
+      throw new AppError(400, 'Cannot change seller status of an admin account.');
+    }
 
     target.role = 'seller';
     target.sellerStatus = status;
     await target.save();
     invalidateAuthUserCache(target._id.toString());
+
+    if (status === 'approved' || status === 'rejected') {
+      await syncSellerApplicationDecision({
+        userId: target._id,
+        status,
+        reviewedBy: req.user!._id,
+        businessName: target.businessName || target.name,
+        businessDescription: target.businessDescription,
+      });
+    }
 
     if (status === 'approved' || status === 'rejected') {
       await createNotification({

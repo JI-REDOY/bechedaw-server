@@ -15,6 +15,7 @@ import { OrderModel } from '../orders/order.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { UserModel } from '../users/user.model.js';
 import { createNotification } from '../notifications/notification.service.js';
+import { safeContainsRegex } from '../../utils/security.js';
 import { AppError } from '../../utils/appError.js';
 import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
 
@@ -130,7 +131,7 @@ router.get(
     };
 
     if (search && typeof search === 'string' && search.trim()) {
-      const rx = new RegExp(search.trim(), 'i');
+      const rx = safeContainsRegex(search);
       filter.$or = [{ title: rx }, { description: rx }, { location: rx }];
     }
 
@@ -173,7 +174,7 @@ router.get(
     }
 
     if (location && typeof location === 'string' && location.trim()) {
-      filter.location = new RegExp(location.trim(), 'i');
+      filter.location = safeContainsRegex(location);
     }
 
     if (featured === 'true') {
@@ -341,20 +342,39 @@ router.patch(
     const oldPrice = listing.price;
     const newPrice = req.body.price !== undefined ? Number(req.body.price) : oldPrice;
 
+    if (listing.status === 'sold' && req.user!.role !== 'admin') {
+      throw new AppError(400, 'Sold listings can no longer be edited.');
+    }
+
     if (req.body.categoryId) {
       const cat = await CategoryModel.findById(req.body.categoryId);
-      if (!cat) throw new AppError(400, 'Invalid category.');
+      if (!cat || (!cat.isActive && String(cat._id) !== String(listing.categoryId))) {
+        throw new AppError(400, 'Selected category does not exist or is inactive.');
+      }
     }
+
+    // Detect content changes that must be re-moderated (moderation cannot be bypassed by editing after approval)
+    const contentChanged =
+      (req.body.title !== undefined && req.body.title !== listing.title) ||
+      (req.body.description !== undefined && req.body.description !== listing.description) ||
+      (req.body.categoryId !== undefined && String(req.body.categoryId) !== String(listing.categoryId)) ||
+      (Array.isArray(req.body.images) &&
+        JSON.stringify(req.body.images) !== JSON.stringify(listing.images));
 
     Object.assign(listing, req.body);
     if (newPrice < oldPrice) {
       listing.previousPrice = oldPrice;
     }
 
-    // If a rejected listing is edited by seller, resubmit as pending
-    if (listing.status === 'rejected' && req.user!.role !== 'admin') {
-      listing.status = 'pending';
-      listing.rejectionReason = '';
+    if (req.user!.role !== 'admin') {
+      // If a rejected listing is edited by seller, resubmit as pending
+      if (listing.status === 'rejected') {
+        listing.status = 'pending';
+        listing.rejectionReason = '';
+      } else if (contentChanged && ['approved', 'active'].includes(listing.status)) {
+        listing.status = 'pending';
+        listing.isFeatured = false;
+      }
     }
 
     await listing.save();
@@ -376,7 +396,14 @@ router.patch(
       );
     }
 
-    res.json({ success: true, message: 'Listing updated successfully.', data: listing });
+    res.json({
+      success: true,
+      message:
+        listing.status === 'pending' && req.user!.role !== 'admin'
+          ? 'Listing updated and re-submitted for admin approval.'
+          : 'Listing updated successfully.',
+      data: listing,
+    });
   }),
 );
 
@@ -449,7 +476,7 @@ router.get(
       filter.categoryId = new mongoose.Types.ObjectId(category);
     }
     if (search && typeof search === 'string' && search.trim()) {
-      const rx = new RegExp(search.trim(), 'i');
+      const rx = safeContainsRegex(search);
       filter.$or = [{ title: rx }, { description: rx }, { location: rx }];
     }
 
@@ -497,7 +524,10 @@ router.patch(
 
     listing.status = status;
     if (status === 'rejected') {
-      listing.rejectionReason = rejectionReason || 'Does not meet marketplace guidelines.';
+      listing.rejectionReason =
+        (typeof rejectionReason === 'string' && rejectionReason.trim().slice(0, 400)) ||
+        'Does not meet marketplace guidelines.';
+      listing.isFeatured = false;
     } else {
       listing.rejectionReason = '';
     }
@@ -555,7 +585,7 @@ router.get(
 
     const listing = await ListingModel.findById(id)
       .populate('categoryId', 'name slug')
-      .populate('sellerId', 'name businessName businessDescription profileImage sellerStatus isIdentityVerified verificationStatus identityVerifiedAt address phone createdAt');
+      .populate('sellerId', 'name businessName businessDescription profileImage sellerStatus isIdentityVerified verificationStatus identityVerifiedAt address createdAt');
 
     if (!listing) throw new AppError(404, 'Listing not found.');
 

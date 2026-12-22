@@ -66,13 +66,38 @@ export function getSignedCloudinaryUrl(url: string): string {
   });
 }
 
+/**
+ * SSRF guard: user-supplied document URLs may only point at public HTTPS hosts —
+ * never localhost, private networks, or cloud metadata endpoints.
+ */
+function assertSafeRemoteUrl(rawUrl: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid document URL.');
+  }
+  if (parsed.protocol !== 'https:') throw new Error('Only HTTPS document URLs are allowed.');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const blocked =
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local') ||
+    /^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) ||
+    (host.includes(':') &&
+      (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')));
+  if (blocked) throw new Error('Document host is not allowed.');
+}
+
 export async function proxyDocumentResponse(
   res: import('express').Response,
   rawUrl: string,
   fallbackName = 'nid-document',
 ) {
   const signedUrl = getSignedCloudinaryUrl(rawUrl);
-  const upstream = await fetch(signedUrl);
+  assertSafeRemoteUrl(signedUrl);
+  const upstream = await fetch(signedUrl, { signal: AbortSignal.timeout(15_000) });
 
   if (!upstream.ok) {
     throw new Error(`Document fetch failed (${upstream.status})`);

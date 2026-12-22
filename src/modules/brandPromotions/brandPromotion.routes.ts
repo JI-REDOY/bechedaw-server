@@ -13,6 +13,12 @@ import { createNotification } from '../notifications/notification.service.js';
 import { streamBrandPromoReceiptPdf } from '../orders/receipt.service.js';
 import { BrandPromoPlanKey, BrandPromotionModel } from './brandPromotion.model.js';
 
+function requireSslDemoMode() {
+  if (!env.SSLCZ_DEMO_MODE) {
+    throw new AppError(403, 'Simulated SSLCommerz checkout is disabled. Please pay with Stripe.');
+  }
+}
+
 const router = Router();
 const stripe = env.STRIPE_SECRET_KEY ? new Stripe(env.STRIPE_SECRET_KEY) : null;
 
@@ -396,6 +402,7 @@ router.post(
   requireApprovedSeller,
   validateRequest(createIntentSchema),
   asyncHandler(async (req: Request, res: Response) => {
+    requireSslDemoMode();
     const { planKey, brandName } = req.body as z.infer<typeof createIntentSchema>;
     const plan = BRAND_PROMO_PLANS[planKey];
     const resolvedBrand =
@@ -435,6 +442,7 @@ router.post(
   requireApprovedSeller,
   validateRequest(sslDemoConfirmSchema),
   asyncHandler(async (req: Request, res: Response) => {
+    requireSslDemoMode();
     const { promotionId, transactionId, channel = 'bkash', action = 'success' } =
       req.body as z.infer<typeof sslDemoConfirmSchema>;
 

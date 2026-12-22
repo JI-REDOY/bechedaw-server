@@ -1,4 +1,5 @@
-import express, { Application, Request, Response } from 'express';
+import express, { Application, NextFunction, Request, Response } from 'express';
+import { createRateLimiter } from './utils/security.js';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -38,7 +39,8 @@ export function createApp(): Application {
         if (!origin || env.CLIENT_ORIGINS.includes(origin)) {
           return callback(null, true);
         }
-        return callback(new Error(`CORS blocked for origin: ${origin}`));
+        // Deny without throwing (throwing turned every foreign-origin request into a 500)
+        return callback(null, false);
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -55,6 +57,34 @@ export function createApp(): Application {
   // JSON & URL-encoded body parsers for all application REST endpoints
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+
+  // Express 5 leaves req.body undefined when no body is sent — normalize so handlers never crash
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.body === undefined || req.body === null) req.body = {};
+    next();
+  });
+
+  // Abuse protection for public, cost-bearing endpoints (Gemini AI, support emails)
+  const aiLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+  const publicFormLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 10 });
+  app.use('/api/ai/chat', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' && aiLimiter(req.ip || 'unknown')) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many assistant requests. Please wait a minute and try again.',
+      });
+    }
+    next();
+  });
+  app.use(['/api/support/contact', '/api/support/newsletter'], (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' && publicFormLimiter(`${req.ip || 'unknown'}:${req.baseUrl}`)) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many submissions. Please try again in a few minutes.',
+      });
+    }
+    next();
+  });
 
   app.get('/', (_req: Request, res: Response) => {
     res.status(200).json({

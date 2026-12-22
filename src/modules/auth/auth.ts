@@ -2,10 +2,33 @@ import { betterAuth } from 'better-auth';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { jwt, bearer } from 'better-auth/plugins';
 import { createAuthMiddleware, APIError } from 'better-auth/api';
-import type { Db, MongoClient } from 'mongodb';
+import { ObjectId, type Db, type MongoClient } from 'mongodb';
 import { env } from '../../config/env.js';
 
 const PASSWORD_COMPLEXITY_REGEX = /^(?=.*[a-z])(?=.*[A-Z]).{6,}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Fields that only the server/admin may change — never accepted from the client via BetterAuth endpoints
+const PROTECTED_USER_FIELDS = [
+  'role',
+  'sellerStatus',
+  'isBanned',
+  'wishlist',
+  'isIdentityVerified',
+  'verificationStatus',
+  'verificationRejectionReason',
+  'identityVerifiedAt',
+  'nidNumber',
+  'nidDocumentUrl',
+] as const;
+
+function stripProtectedFields<T extends Record<string, unknown>>(data: T): T {
+  const copy = { ...data };
+  for (const field of PROTECTED_USER_FIELDS) {
+    delete (copy as Record<string, unknown>)[field];
+  }
+  return copy;
+}
 
 export type AuthInstance = ReturnType<typeof createAuthInstance>;
 
@@ -121,17 +144,73 @@ function createAuthInstance(db: Db, client: MongoClient) {
               },
             };
           },
+          after: async (user) => {
+            // "I want to Sell" sign-ups get a pending sellerApplications record for admin review
+            const u = user as Record<string, unknown>;
+            if (u.role !== 'seller') return;
+            try {
+              const userObjectId = ObjectId.isValid(String(user.id)) ? new ObjectId(String(user.id)) : null;
+              if (!userObjectId) return;
+              const applications = db.collection('sellerApplications');
+              const existing = await applications.findOne({ userId: userObjectId, status: 'pending' });
+              if (existing) return;
+              const now = new Date();
+              const businessName = String(u.businessName || '').trim() || String(user.name || 'New Seller');
+              const businessDescription =
+                String(u.businessDescription || '').trim() ||
+                'Registered as a seller during sign-up. Awaiting admin verification.';
+              await applications.insertOne({
+                userId: userObjectId,
+                businessName,
+                businessDescription,
+                nidOrDocument: '',
+                status: 'pending',
+                rejectionReason: '',
+                createdAt: now,
+                updatedAt: now,
+                __v: 0,
+              });
+            } catch (err) {
+              console.error('[Seller Application] Failed to create sign-up application:', err);
+            }
+          },
+        },
+        update: {
+          before: async (data) => {
+            // Defense in depth: privileged fields can never be changed through BetterAuth's update-user
+            return { data: stripProtectedFields(data as Record<string, unknown>) };
+          },
         },
       },
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        const body = (ctx.body as Record<string, unknown> | undefined) || {};
         if (ctx.path === '/sign-up/email') {
-          const password = (ctx.body as Record<string, unknown> | undefined)?.password;
+          const name = typeof body.name === 'string' ? body.name.trim() : '';
+          const email = typeof body.email === 'string' ? body.email.trim() : '';
+          if (name.length < 2 || name.length > 80) {
+            throw new APIError('BAD_REQUEST', { message: 'Name must be between 2 and 80 characters.' });
+          }
+          if (!EMAIL_REGEX.test(email)) {
+            throw new APIError('BAD_REQUEST', { message: 'Please enter a valid email address.' });
+          }
+          const password = body.password;
           if (typeof password !== 'string' || !PASSWORD_COMPLEXITY_REGEX.test(password)) {
             throw new APIError('BAD_REQUEST', {
               message:
                 'Password must be at least 6 characters and contain at least one uppercase and one lowercase letter.',
+            });
+          }
+          if (body.role !== undefined && body.role !== 'user' && body.role !== 'seller') {
+            throw new APIError('BAD_REQUEST', { message: 'Invalid account type selected.' });
+          }
+        }
+        if (ctx.path === '/update-user') {
+          const attempted = [...PROTECTED_USER_FIELDS, 'emailVerified'].filter((f) => f in body);
+          if (attempted.length > 0) {
+            throw new APIError('FORBIDDEN', {
+              message: `You are not allowed to modify: ${attempted.join(', ')}.`,
             });
           }
         }

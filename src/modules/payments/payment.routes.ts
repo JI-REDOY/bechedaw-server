@@ -12,6 +12,34 @@ import { ListingModel } from '../listings/listing.model.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { AppError } from '../../utils/appError.js';
 import { invalidateCachePrefix } from '../../utils/cache.js';
+import { UserModel } from '../users/user.model.js';
+
+function requireDemoMode() {
+  if (!env.SSLCZ_DEMO_MODE) {
+    throw new AppError(
+      403,
+      'Simulated SSLCommerz checkout is disabled. Please use the real SSLCommerz gateway or Stripe.',
+    );
+  }
+}
+
+/**
+ * Server-side verification of an SSLCommerz validation response against our own records:
+ * the validated transaction must be OUR tran_id, in BDT, for at least the DB order amount.
+ */
+function isSslValidationTrusted(
+  validation: Record<string, unknown>,
+  tranId: string,
+  expectedAmount: number,
+): boolean {
+  const status = String(validation?.status || '').toUpperCase();
+  if (status !== 'VALID' && status !== 'VALIDATED') return false;
+  if (String(validation?.tran_id || '') !== tranId) return false;
+  const currency = String(validation?.currency_type || validation?.currency || 'BDT').toUpperCase();
+  if (currency !== 'BDT') return false;
+  const amount = Number(validation?.currency_amount ?? validation?.amount ?? 0);
+  return Number.isFinite(amount) && amount + 0.01 >= expectedAmount;
+}
 
 const router = Router();
 
@@ -39,13 +67,35 @@ async function finalizeVerifiedPayment(params: {
   amount: number;
   gatewayResponse: Record<string, unknown>;
 }) {
-  const order = await OrderModel.findById(params.orderId);
-  if (!order) throw new AppError(404, 'Related order not found.');
+  const existingOrder = await OrderModel.findById(params.orderId);
+  if (!existingOrder) throw new AppError(404, 'Related order not found.');
 
   // Idempotency guard: do not double-process an already paid order
-  if (order.paymentStatus === 'paid') {
-    const existing = await PaymentModel.findOne({ orderId: order._id, status: 'paid' });
-    return { order, payment: existing, alreadyProcessed: true };
+  if (existingOrder.paymentStatus === 'paid') {
+    const existing = await PaymentModel.findOne({ orderId: existingOrder._id, status: 'paid' });
+    return { order: existingOrder, payment: existing, alreadyProcessed: true };
+  }
+
+  // Atomically claim the order so concurrent callbacks (redirect + IPN / double click) process it only once
+  const now = new Date();
+  const order = await OrderModel.findOneAndUpdate(
+    { _id: existingOrder._id, paymentStatus: { $ne: 'paid' } },
+    {
+      $set: { paymentStatus: 'paid', status: 'confirmed' },
+      $push: {
+        timeline: {
+          status: 'confirmed',
+          note: `Payment verified via ${params.method.toUpperCase()} (TXN: ${params.transactionId})`,
+          at: now,
+        },
+      },
+    },
+    { new: true },
+  );
+  if (!order) {
+    const latest = await OrderModel.findById(existingOrder._id);
+    const existing = await PaymentModel.findOne({ orderId: existingOrder._id, status: 'paid' });
+    return { order: latest || existingOrder, payment: existing, alreadyProcessed: true };
   }
 
   const payment = await PaymentModel.findOneAndUpdate(
@@ -62,18 +112,46 @@ async function finalizeVerifiedPayment(params: {
     { upsert: true, new: true },
   );
 
-  order.paymentStatus = 'paid';
-  order.status = 'confirmed';
-  order.timeline.push({
-    status: 'confirmed',
-    note: `Payment verified via ${params.method.toUpperCase()} (TXN: ${params.transactionId})`,
-    at: new Date(),
-  });
-  await order.save();
-
-  // Mark listing as sold so no second buyer can purchase it
-  await ListingModel.updateOne({ _id: order.listingId }, { $set: { status: 'sold' } });
+  // Mark listing as sold atomically so no second buyer can purchase it
+  const claimedListing = await ListingModel.findOneAndUpdate(
+    { _id: order.listingId, status: { $in: ['approved', 'active'] } },
+    { $set: { status: 'sold' } },
+    { new: true },
+  );
   invalidateCachePrefix('listings:', 'categories:');
+
+  if (!claimedListing) {
+    // Money was captured but the item is no longer available (sold to someone else concurrently,
+    // removed, or taken down). Keep the verified payment on record and queue an automatic refund review.
+    const otherPaidOrder = await OrderModel.exists({
+      _id: { $ne: order._id },
+      listingId: order.listingId,
+      paymentStatus: 'paid',
+      status: { $nin: ['cancelled', 'refunded'] },
+    });
+    const listingStillExists = await ListingModel.exists({ _id: order.listingId });
+    if (otherPaidOrder || !listingStillExists) {
+      order.refundRequested = true;
+      order.refundReason = 'Item became unavailable before payment completed — automatic refund review.';
+      order.timeline.push({ status: 'refund_requested', note: order.refundReason, at: new Date() });
+      await order.save();
+
+      const admins = await UserModel.find({ role: 'admin', isBanned: { $ne: true } }).select('_id');
+      await Promise.all(
+        admins.map((admin) =>
+          createNotification({
+            userId: admin._id,
+            type: 'order_status',
+            title: 'Refund Needed: Item Already Sold',
+            message: `Order #${order._id.toString().slice(-8).toUpperCase()} was paid after "${order.listingSnapshot.title}" became unavailable. Please process a refund.`,
+            link: '/dashboard/admin/orders',
+          }).catch(() => undefined),
+        ),
+      );
+    } else {
+      await ListingModel.updateOne({ _id: order.listingId }, { $set: { status: 'sold' } });
+    }
+  }
 
   // Notify buyer & seller (+ email)
   await Promise.all([
@@ -115,10 +193,24 @@ async function validatePayableOrder(orderId: string, buyerId: string) {
     throw new AppError(409, 'This order has already been paid.');
   }
 
+  if (order.status !== 'pending') {
+    throw new AppError(400, `Cannot initiate payment for an order with status "${order.status}".`);
+  }
+
   // Re-verify listing is still available & price matches DB
   const listing = await ListingModel.findById(order.listingId);
   if (!listing || !['approved', 'active'].includes(listing.status)) {
     throw new AppError(400, 'The listing for this order is no longer available.');
+  }
+
+  const soldElsewhere = await OrderModel.exists({
+    _id: { $ne: order._id },
+    listingId: order.listingId,
+    paymentStatus: 'paid',
+    status: { $nin: ['cancelled', 'refunded'] },
+  });
+  if (soldElsewhere) {
+    throw new AppError(409, 'This item has already been purchased by another buyer.');
   }
 
   // Always enforce live DB price
@@ -369,6 +461,15 @@ router.post(
     ) {
       throw new AppError(403, 'Forbidden: Cannot verify another user’s payment.');
     }
+    if (orderDoc.status === 'cancelled' || orderDoc.status === 'refunded') {
+      throw new AppError(400, 'Cannot finalize payment for a cancelled or refunded order.');
+    }
+    if ((session.currency || '').toLowerCase() !== 'bdt') {
+      throw new AppError(400, `Unexpected payment currency: ${session.currency}`);
+    }
+    if ((session.amount_total || 0) < Math.round(orderDoc.amount * 100)) {
+      throw new AppError(400, 'Verified payment amount is less than the order total.');
+    }
 
     const result = await finalizeVerifiedPayment({
       orderId: orderDoc._id,
@@ -477,6 +578,7 @@ router.post(
   '/sslcommerz/demo-init',
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    requireDemoMode();
     const order = await validatePayableOrder(String(req.body.orderId), req.user!._id.toString());
     const transactionId = generateTransactionId('SSL');
 
@@ -508,6 +610,7 @@ router.post(
   '/sslcommerz/demo-confirm',
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    requireDemoMode();
     const orderId = String(req.body.orderId || '');
     const transactionId = String(req.body.transactionId || '');
     const channel = String(req.body.channel || 'bkash').slice(0, 32);
@@ -531,6 +634,15 @@ router.post(
     }
     if (orderDoc.status === 'cancelled' || orderDoc.status === 'refunded') {
       throw new AppError(400, 'Cannot finalize payment for a cancelled or refunded order.');
+    }
+
+    const demoPayment = await PaymentModel.findOne({
+      transactionId,
+      orderId: orderDoc._id,
+      method: 'sslcommerz',
+    });
+    if (!demoPayment) {
+      throw new AppError(400, 'Unknown transaction for this order.');
     }
 
     if (action === 'fail') {
@@ -579,59 +691,93 @@ router.post(
   }),
 );
 
-router.post(
-  '/sslcommerz/success',
-  asyncHandler(async (req: Request, res: Response) => {
-    const { tran_id, val_id, value_a } = req.body as Record<string, string>;
-    if (!tran_id || !val_id) {
-      return res.redirect(`${env.CLIENT_URL}/checkout/failed?reason=missing_params`);
-    }
+/**
+ * Shared SSLCommerz verification used by the browser success redirect and the server-to-server IPN.
+ * Only our own pending transaction can be finalized, and only for the DB order amount.
+ */
+async function verifyAndFinalizeSslCommerz(body: Record<string, unknown>) {
+  const tranId = typeof body.tran_id === 'string' ? body.tran_id : '';
+  const valId = typeof body.val_id === 'string' ? body.val_id : '';
+  if (!tranId || !valId) return { ok: false as const, reason: 'missing_params', orderId: '' };
 
-    const payment = await PaymentModel.findOne({ transactionId: tran_id });
-    const orderId = payment?.orderId?.toString() || value_a;
-    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
-      return res.redirect(`${env.CLIENT_URL}/checkout/failed?reason=order_not_found`);
-    }
+  const payment = await PaymentModel.findOne({ transactionId: tranId, method: 'sslcommerz' });
+  if (!payment) return { ok: false as const, reason: 'unknown_transaction', orderId: '' };
 
-    // Server-side validation with SSLCommerz Validation API
-    const sslcz = getSslCommerz();
-    const validation = (await sslcz.validate({ val_id })) as Record<string, unknown>;
-    const validStatus = String(validation?.status || '').toUpperCase();
+  const orderId = payment.orderId.toString();
+  const order = await OrderModel.findById(payment.orderId);
+  if (!order) return { ok: false as const, reason: 'order_not_found', orderId };
 
-    if (validStatus !== 'VALID' && validStatus !== 'VALIDATED') {
-      await PaymentModel.updateOne(
-        { transactionId: tran_id },
-        { $set: { status: 'failed', gatewayResponse: validation } },
-      );
-      return res.redirect(`${env.CLIENT_URL}/checkout/failed?orderId=${orderId}&reason=invalid_tx`);
-    }
+  if (order.paymentStatus === 'paid') {
+    return { ok: true as const, orderId, alreadyProcessed: true };
+  }
 
-    await finalizeVerifiedPayment({
-      orderId: new mongoose.Types.ObjectId(orderId),
-      transactionId: tran_id,
-      method: 'sslcommerz',
-      amount: Number(validation.amount || payment?.amount || 0),
-      gatewayResponse: validation,
-    });
+  const sslcz = getSslCommerz();
+  const validation = (await sslcz.validate({ val_id: valId })) as Record<string, unknown>;
 
-    return res.redirect(
-      `${env.CLIENT_URL}/checkout/success?provider=sslcommerz&orderId=${orderId}&tranId=${encodeURIComponent(tran_id)}`,
+  if (!isSslValidationTrusted(validation, tranId, order.amount)) {
+    await PaymentModel.updateOne(
+      { _id: payment._id, status: 'pending' },
+      { $set: { status: 'failed', gatewayResponse: validation } },
     );
-  }),
-);
+    return { ok: false as const, reason: 'invalid_tx', orderId };
+  }
+
+  await finalizeVerifiedPayment({
+    orderId: order._id,
+    transactionId: tranId,
+    method: 'sslcommerz',
+    amount: order.amount,
+    gatewayResponse: validation,
+  });
+  return { ok: true as const, orderId, alreadyProcessed: false };
+}
+
+function clientRedirectQuery(params: Record<string, string>) {
+  return new URLSearchParams(params).toString();
+}
+
+router.post('/sslcommerz/success', async (req: Request, res: Response) => {
+  try {
+    const result = await verifyAndFinalizeSslCommerz(req.body as Record<string, unknown>);
+    if (!result.ok) {
+      return res.redirect(
+        `${env.CLIENT_URL}/checkout/failed?${clientRedirectQuery({
+          provider: 'sslcommerz',
+          orderId: result.orderId,
+          reason: result.reason,
+        })}`,
+      );
+    }
+    return res.redirect(
+      `${env.CLIENT_URL}/checkout/success?${clientRedirectQuery({
+        provider: 'sslcommerz',
+        orderId: result.orderId,
+        tranId: String((req.body as Record<string, unknown>).tran_id || ''),
+      })}`,
+    );
+  } catch (err) {
+    console.error('[SSLCommerz success callback error]', err);
+    return res.redirect(
+      `${env.CLIENT_URL}/checkout/failed?${clientRedirectQuery({ provider: 'sslcommerz', reason: 'verification_error' })}`,
+    );
+  }
+});
 
 router.post(
   '/sslcommerz/fail',
   asyncHandler(async (req: Request, res: Response) => {
-    const { tran_id, value_a } = req.body as Record<string, string>;
-    if (tran_id) {
-      await PaymentModel.updateOne(
-        { transactionId: tran_id, status: 'pending' },
-        { $set: { status: 'failed', gatewayResponse: req.body } },
+    const tranId = typeof req.body.tran_id === 'string' ? req.body.tran_id : '';
+    let orderId = '';
+    if (tranId) {
+      const payment = await PaymentModel.findOneAndUpdate(
+        { transactionId: tranId, method: 'sslcommerz', status: 'pending' },
+        { $set: { status: 'failed', gatewayResponse: { failed: true, error: String(req.body.error || '') } } },
+        { new: true },
       );
+      orderId = payment?.orderId?.toString() || '';
     }
     return res.redirect(
-      `${env.CLIENT_URL}/checkout/failed?provider=sslcommerz&orderId=${value_a || ''}`,
+      `${env.CLIENT_URL}/checkout/failed?${clientRedirectQuery({ provider: 'sslcommerz', orderId })}`,
     );
   }),
 );
@@ -639,46 +785,31 @@ router.post(
 router.post(
   '/sslcommerz/cancel',
   asyncHandler(async (req: Request, res: Response) => {
-    const { tran_id, value_a } = req.body as Record<string, string>;
-    if (tran_id) {
-      await PaymentModel.updateOne(
-        { transactionId: tran_id, status: 'pending' },
+    const tranId = typeof req.body.tran_id === 'string' ? req.body.tran_id : '';
+    let orderId = '';
+    if (tranId) {
+      const payment = await PaymentModel.findOneAndUpdate(
+        { transactionId: tranId, method: 'sslcommerz', status: 'pending' },
         { $set: { status: 'failed', gatewayResponse: { cancelled: true } } },
+        { new: true },
       );
+      orderId = payment?.orderId?.toString() || '';
     }
     return res.redirect(
-      `${env.CLIENT_URL}/checkout/failed?provider=sslcommerz&cancelled=true&orderId=${value_a || ''}`,
+      `${env.CLIENT_URL}/checkout/failed?${clientRedirectQuery({ provider: 'sslcommerz', cancelled: 'true', orderId })}`,
     );
   }),
 );
 
-router.post(
-  '/sslcommerz/ipn',
-  asyncHandler(async (req: Request, res: Response) => {
-    const { tran_id, val_id, value_a } = req.body as Record<string, string>;
-    if (!tran_id || !val_id) return res.status(400).json({ success: false });
-
-    const sslcz = getSslCommerz();
-    const validation = (await sslcz.validate({ val_id })) as Record<string, unknown>;
-    const validStatus = String(validation?.status || '').toUpperCase();
-
-    if (validStatus === 'VALID' || validStatus === 'VALIDATED') {
-      const payment = await PaymentModel.findOne({ transactionId: tran_id });
-      const orderId = payment?.orderId?.toString() || value_a;
-      if (orderId && mongoose.Types.ObjectId.isValid(orderId)) {
-        await finalizeVerifiedPayment({
-          orderId: new mongoose.Types.ObjectId(orderId),
-          transactionId: tran_id,
-          method: 'sslcommerz',
-          amount: Number(validation.amount || 0),
-          gatewayResponse: validation,
-        });
-      }
-    }
-
-    res.status(200).json({ success: true });
-  }),
-);
+router.post('/sslcommerz/ipn', async (req: Request, res: Response) => {
+  try {
+    const result = await verifyAndFinalizeSslCommerz(req.body as Record<string, unknown>);
+    return res.status(result.ok ? 200 : 400).json({ success: result.ok });
+  } catch (err) {
+    console.error('[SSLCommerz IPN error]', err);
+    return res.status(500).json({ success: false });
+  }
+});
 
 // ================= PAYMENT HISTORY (USER / SELLER / ADMIN) =================
 

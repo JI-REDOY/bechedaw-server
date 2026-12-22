@@ -43,7 +43,7 @@ router.get(
 
     const [reviews, stats] = await Promise.all([
       ReviewModel.find(filter)
-        .populate('reviewerId', 'name profileImage address isIdentityVerified')
+        .populate('reviewerId', 'name profileImage isIdentityVerified')
         .populate('listingId', 'title')
         .sort({ createdAt: -1 })
         .limit(limit),

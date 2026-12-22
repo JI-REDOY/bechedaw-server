@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { NotificationModel, NotificationType } from './notification.model.js';
 import { UserModel } from '../users/user.model.js';
 import { sendEmailNotification } from '../../utils/email.js';
+import { escapeHtml } from '../../utils/security.js';
 
 export async function createNotification(input: {
   userId: string | Types.ObjectId;
@@ -29,8 +30,8 @@ export async function createNotification(input: {
           <div style="font-family:Segoe UI,Arial,sans-serif;max-width:560px;margin:auto;padding:24px;background:#F7F5F0;border-radius:12px;">
             <h2 style="color:#0E5A46;margin:0 0 12px;">Bechedaw.com</h2>
             <div style="background:#ffffff;padding:20px;border-radius:10px;border:1px solid #E4DFD4;">
-              <h3 style="margin:0 0 8px;color:#141917;">${input.title}</h3>
-              <p style="margin:0;color:#5B645F;line-height:1.6;">Hi ${user.name},<br/><br/>${input.message}</p>
+              <h3 style="margin:0 0 8px;color:#141917;">${escapeHtml(input.title)}</h3>
+              <p style="margin:0;color:#5B645F;line-height:1.6;">Hi ${escapeHtml(user.name)},<br/><br/>${escapeHtml(input.message)}</p>
             </div>
             <p style="font-size:12px;color:#5B645F;margin-top:16px;">Verified Community Buy &amp; Sell Marketplace</p>
           </div>

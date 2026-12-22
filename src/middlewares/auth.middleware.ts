@@ -84,12 +84,23 @@ async function verifyBetterAuthJwt(token: string): Promise<string | null> {
   }
 }
 
-async function resolveAuthenticatedUser(req: Request): Promise<IUser | null> {
+/**
+ * Resolve a user from raw request headers (+ optional explicit JWT, e.g. a Socket.IO handshake token).
+ * Order: explicit JWT → Authorization: Bearer <jwt> → BetterAuth session (cookie / bearer session token).
+ */
+export async function resolveUserFromHeaders(
+  headers: Request['headers'],
+  explicitToken?: string | null,
+): Promise<IUser | null> {
   let userId: string | null = null;
 
+  if (explicitToken && explicitToken.split('.').length === 3) {
+    userId = await verifyBetterAuthJwt(explicitToken);
+  }
+
   // 1. Prefer BetterAuth JWT passed via Authorization: Bearer <jwt>
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
+  const authHeader = headers.authorization;
+  if (!userId && authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
     if (token && token.split('.').length === 3) {
       userId = await verifyBetterAuthJwt(token);
@@ -101,7 +112,7 @@ async function resolveAuthenticatedUser(req: Request): Promise<IUser | null> {
     try {
       const auth = getAuth();
       const session = await auth.api.getSession({
-        headers: fromNodeHeaders(req.headers),
+        headers: fromNodeHeaders(headers),
       });
       if (session?.user?.id) {
         userId = session.user.id;
@@ -111,6 +122,14 @@ async function resolveAuthenticatedUser(req: Request): Promise<IUser | null> {
     }
   }
 
+  return loadUserById(userId);
+}
+
+async function resolveAuthenticatedUser(req: Request): Promise<IUser | null> {
+  return resolveUserFromHeaders(req.headers);
+}
+
+async function loadUserById(userId: string | null): Promise<IUser | null> {
   if (!userId) return null;
 
   const cached = userCache.get(userId);
