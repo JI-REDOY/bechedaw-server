@@ -199,6 +199,7 @@ router.get(
 
     const [items, total] = await Promise.all([
       ListingModel.find(filter)
+        .select('-reservedBy -reservedUntil')
         .populate('categoryId', 'name slug')
         .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus address')
         .sort(sortQuery)
@@ -238,6 +239,7 @@ router.get(
       status: { $in: ['approved', 'active'] },
       isFeatured: true,
     })
+      .select('-reservedBy -reservedUntil')
       .populate('categoryId', 'name slug')
       .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus')
       .sort({ createdAt: -1 })
@@ -493,6 +495,7 @@ router.get(
 
     const [items, total] = await Promise.all([
       ListingModel.find(filter)
+        .select('-reservedBy -reservedUntil')
         .populate('categoryId', 'name slug')
         .populate('sellerId', 'name email businessName sellerStatus isIdentityVerified verificationStatus')
         .sort(sortMap[String(sort)] || sortMap.newest)
@@ -628,10 +631,29 @@ router.get(
         }
       : { avgRating: 0, reviewCount: 0 };
 
+    const nowMs = Date.now();
+    const rawObj = listing.toObject() as unknown as Record<string, unknown>;
+    const reservedByStr = rawObj.reservedBy ? String(rawObj.reservedBy) : null;
+    const reservedUntilDate = rawObj.reservedUntil ? new Date(rawObj.reservedUntil as Date) : null;
+    const isHoldActive = Boolean(reservedUntilDate && reservedUntilDate.getTime() > nowMs);
+    const reservedByMe = Boolean(isHoldActive && req.user && reservedByStr === req.user._id.toString());
+    const paymentReserved = Boolean(isHoldActive && !reservedByMe);
+    const reservedSecondsLeft = paymentReserved && reservedUntilDate
+      ? Math.max(1, Math.ceil((reservedUntilDate.getTime() - nowMs) / 1000))
+      : 0;
+    // Never expose another buyer's userId publicly
+    delete rawObj.reservedBy;
+    delete rawObj.reservedUntil;
+
     res.json({
       success: true,
       data: {
-        listing,
+        listing: {
+          ...rawObj,
+          paymentReserved,
+          reservedByMe,
+          reservedSecondsLeft,
+        },
         sellerRating: ratingSummary,
         recentSellerReviews: sellerReviews,
       },

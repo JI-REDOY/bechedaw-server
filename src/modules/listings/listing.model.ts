@@ -19,6 +19,8 @@ export interface IListing extends Document {
   isFeatured: boolean;
   featureRequested: boolean;
   views: number;
+  reservedBy?: Types.ObjectId | null;
+  reservedUntil?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,6 +57,8 @@ const listingSchema = new Schema<IListing>(
     isFeatured: { type: Boolean, default: false, index: true },
     featureRequested: { type: Boolean, default: false },
     views: { type: Number, default: 0, min: 0 },
+    reservedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    reservedUntil: { type: Date, default: null },
   },
   { timestamps: true, collection: 'listings' },
 );

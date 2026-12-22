@@ -42,6 +42,13 @@ function isSslValidationTrusted(
 }
 
 const router = Router();
+const PAYMENT_HOLD_MS = 60_000; // 1-minute atomic checkout lock per listing
+
+async function releaseListingHold(listingId: mongoose.Types.ObjectId | string, buyerId?: string) {
+  const filter: Record<string, unknown> = { _id: listingId };
+  if (buyerId) filter.reservedBy = new mongoose.Types.ObjectId(buyerId);
+  await ListingModel.updateOne(filter, { $set: { reservedBy: null, reservedUntil: null } });
+}
 
 const stripe = env.STRIPE_SECRET_KEY ? new Stripe(env.STRIPE_SECRET_KEY) : null;
 
@@ -112,10 +119,10 @@ async function finalizeVerifiedPayment(params: {
     { upsert: true, new: true },
   );
 
-  // Mark listing as sold atomically so no second buyer can purchase it
+  // Mark listing as sold atomically and clear any active checkout hold
   const claimedListing = await ListingModel.findOneAndUpdate(
     { _id: order.listingId, status: { $in: ['approved', 'active'] } },
-    { $set: { status: 'sold' } },
+    { $set: { status: 'sold', reservedBy: null, reservedUntil: null } },
     { new: true },
   );
   invalidateCachePrefix('listings:', 'categories:');
@@ -219,8 +226,58 @@ async function validatePayableOrder(orderId: string, buyerId: string) {
     await order.save();
   }
 
+  // Atomically acquire/refresh a 1-minute checkout lock so two buyers cannot pay simultaneously
+  const now = new Date();
+  const holdUntil = new Date(now.getTime() + PAYMENT_HOLD_MS);
+  const buyerObjId = new mongoose.Types.ObjectId(buyerId);
+  const lockedListing = await ListingModel.findOneAndUpdate(
+    {
+      _id: order.listingId,
+      status: { $in: ['approved', 'active'] },
+      $or: [
+        { reservedUntil: null },
+        { reservedUntil: { $exists: false } },
+        { reservedUntil: { $lte: now } },
+        { reservedBy: buyerObjId },
+      ],
+    },
+    { $set: { reservedBy: buyerObjId, reservedUntil: holdUntil } },
+    { new: true },
+  );
+  if (!lockedListing) {
+    const latest = await ListingModel.findById(order.listingId).select('status reservedUntil');
+    if (!latest || !['approved', 'active'].includes(latest.status)) {
+      throw new AppError(400, 'The listing for this order is no longer available.');
+    }
+    const waitSec = Math.max(
+      1,
+      Math.ceil(((latest.reservedUntil?.getTime() || Date.now()) - Date.now()) / 1000),
+    );
+    throw new AppError(
+      409,
+      `Another buyer is currently completing payment for this item. Please try again in ${waitSec}s.`,
+    );
+  }
+
   return order;
 }
+
+// Release the caller's own 1-minute checkout hold when closing a payment modal without paying
+router.post(
+  '/release-hold',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = String(req.body.orderId || '');
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(200).json({ success: true });
+    }
+    const order = await OrderModel.findById(orderId).select('listingId buyerId paymentStatus');
+    if (order && order.buyerId.toString() === req.user!._id.toString() && order.paymentStatus !== 'paid') {
+      await releaseListingHold(order.listingId, req.user!._id.toString());
+    }
+    res.status(200).json({ success: true });
+  }),
+);
 
 // ================= STRIPE EMBEDDED PAYMENT INTENT (IN-APP UI) =================
 
@@ -655,6 +712,7 @@ router.post(
           },
         },
       );
+      await releaseListingHold(orderDoc.listingId, orderDoc.buyerId.toString());
       return res.status(200).json({
         success: false,
         status: 'failed',
@@ -775,6 +833,10 @@ router.post(
         { new: true },
       );
       orderId = payment?.orderId?.toString() || '';
+      if (payment?.orderId) {
+        const ord = await OrderModel.findById(payment.orderId).select('listingId buyerId');
+        if (ord) await releaseListingHold(ord.listingId, ord.buyerId.toString());
+      }
     }
     return res.redirect(
       `${env.CLIENT_URL}/checkout/failed?${clientRedirectQuery({ provider: 'sslcommerz', orderId })}`,
@@ -794,6 +856,10 @@ router.post(
         { new: true },
       );
       orderId = payment?.orderId?.toString() || '';
+      if (payment?.orderId) {
+        const ord = await OrderModel.findById(payment.orderId).select('listingId buyerId');
+        if (ord) await releaseListingHold(ord.listingId, ord.buyerId.toString());
+      }
     }
     return res.redirect(
       `${env.CLIENT_URL}/checkout/failed?${clientRedirectQuery({ provider: 'sslcommerz', cancelled: 'true', orderId })}`,

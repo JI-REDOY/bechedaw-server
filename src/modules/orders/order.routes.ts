@@ -55,6 +55,21 @@ router.post(
       throw new AppError(400, 'This seller is currently not accepting orders.');
     }
 
+    // Block ordering while another buyer holds an active 1-minute payment lock
+    const now = new Date();
+    if (
+      listing.reservedUntil &&
+      listing.reservedUntil.getTime() > now.getTime() &&
+      listing.reservedBy &&
+      listing.reservedBy.toString() !== buyer._id.toString()
+    ) {
+      const waitSec = Math.max(1, Math.ceil((listing.reservedUntil.getTime() - now.getTime()) / 1000));
+      throw new AppError(
+        409,
+        `Another buyer is currently completing payment for this item. Please try again in ${waitSec}s.`,
+      );
+    }
+
     // Prevent ordering an item that already has a paid order
     const alreadySoldOrder = await OrderModel.findOne({
       listingId: listing._id,
@@ -434,6 +449,12 @@ router.patch(
       at: new Date(),
     });
     await order.save();
+
+    // Release active payment hold if this buyer held it
+    await ListingModel.updateOne(
+      { _id: order.listingId, reservedBy: order.buyerId },
+      { $set: { reservedBy: null, reservedUntil: null } },
+    );
 
     res.json({ success: true, message: 'Order cancelled.', data: order });
   }),
