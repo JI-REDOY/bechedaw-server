@@ -151,7 +151,7 @@ async function finalizeVerifiedPayment(params: {
             type: 'order_status',
             title: 'Refund Needed: Item Already Sold',
             message: `Order #${order._id.toString().slice(-8).toUpperCase()} was paid after "${order.listingSnapshot.title}" became unavailable. Please process a refund.`,
-            link: '/dashboard/admin/orders',
+            link: `/dashboard/admin/orders?highlight=${order._id}`,
           }).catch(() => undefined),
         ),
       );
@@ -175,7 +175,7 @@ async function finalizeVerifiedPayment(params: {
       type: 'order_placed',
       title: 'New Paid Order Received!',
       message: `A buyer paid ৳${order.amount.toLocaleString()} for "${order.listingSnapshot.title}". Please prepare shipment.`,
-      link: '/dashboard/seller/sales',
+      link: `/dashboard/seller/sales?highlight=${order._id}`,
       sendEmail: true,
     }),
   ]);

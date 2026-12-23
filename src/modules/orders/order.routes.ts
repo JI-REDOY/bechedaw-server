@@ -434,14 +434,14 @@ router.patch(
         type: 'order_status',
         title: 'Order Delivered!',
         message: `Order for "${order.listingSnapshot.title}" has been marked as delivered.`,
-        link: '/dashboard/seller/sales',
+        link: `/dashboard/seller/sales?highlight=${order._id}`,
       }),
       createNotification({
         userId: order.buyerId,
         type: 'order_status',
         title: 'Order Delivered — Leave a Review',
         message: `Your order "${order.listingSnapshot.title}" is complete. Share your feedback with a seller review!`,
-        link: `/dashboard/user/orders/${order._id}`,
+        link: `/dashboard/user/orders/${order._id}#review`,
       }),
     ]);
 
@@ -518,7 +518,7 @@ router.post(
         type: 'order_status',
         title: 'Return & Refund Requested',
         message: `Buyer requested a return for "${order.listingSnapshot.title}". Reason: ${reason}`,
-        link: `/dashboard/user/orders/${order._id}`,
+        link: `/dashboard/user/orders/${order._id}#return`,
         sendEmail: true,
       }).catch(() => {});
     } else {
@@ -530,7 +530,7 @@ router.post(
             type: 'order_status',
             title: 'Pre-Delivery Refund Requested',
             message: `Order #${order._id.toString().slice(-8).toUpperCase()} (${order.listingSnapshot.title}) requested a refund before delivery.`,
-            link: '/dashboard/admin/orders',
+            link: `/dashboard/admin/orders?highlight=${order._id}`,
             sendEmail: true,
           }).catch(() => {}),
         ),
@@ -583,7 +583,7 @@ router.patch(
       type: 'order_status',
       title: 'Return Item Shipped Back',
       message: `Buyer shipped back "${order.listingSnapshot.title}". Once you receive & verify it, confirm receipt to request admin refund. (${trackingNote})`,
-      link: `/dashboard/user/orders/${order._id}`,
+      link: `/dashboard/user/orders/${order._id}#return`,
       sendEmail: true,
     }).catch(() => {});
 
@@ -639,7 +639,7 @@ router.patch(
           type: 'order_status',
           title: 'Seller Requested Buyer Refund',
           message: `Seller confirmed receiving "${order.listingSnapshot.title}" back (#${order._id.toString().slice(-8).toUpperCase()}). Ready to issue refund of ৳${order.amount.toLocaleString()}.`,
-          link: '/dashboard/admin/orders',
+          link: `/dashboard/admin/orders?highlight=${order._id}`,
           sendEmail: true,
         }).catch(() => {}),
       ),
@@ -648,7 +648,7 @@ router.patch(
         type: 'order_status',
         title: 'Seller Received Return — Refund Requested',
         message: `The seller received "${order.listingSnapshot.title}" back and requested admin to process your ৳${order.amount.toLocaleString()} refund.`,
-        link: `/dashboard/user/orders/${order._id}`,
+        link: `/dashboard/user/orders/${order._id}#return`,
         sendEmail: true,
       }).catch(() => {}),
     ]);
@@ -707,7 +707,7 @@ router.patch(
         type: 'order_status',
         title: 'Order Refunded by Admin',
         message: `Order for "${order.listingSnapshot.title}" has been refunded by an administrator.`,
-        link: '/dashboard/seller/sales',
+        link: `/dashboard/seller/sales?highlight=${order._id}`,
       }),
     ]);
 

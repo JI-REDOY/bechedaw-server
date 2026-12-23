@@ -163,7 +163,7 @@ async function activateBrandPromotion(
     type: 'payment_success',
     title: 'Brand Promotion Active!',
     message: `"${promo.brandName}" is now live on the homepage marquee for ${promo.durationDays} day(s) until ${expiresAt.toLocaleDateString('en-GB')} (TXN: ${promo.transactionId}).`,
-    link: '/promote',
+    link: `/promote?highlight=${promo._id}`,
     sendEmail: true,
   });
 

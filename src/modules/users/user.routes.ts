@@ -216,7 +216,7 @@ router.post(
           type: 'system',
           title: `New NID Verification Request (${user.role.toUpperCase()})`,
           message: `${user.name} (${user.email}) submitted NID documents for profile verification.`,
-          link: '/dashboard/admin/users?tab=verifications',
+          link: `/dashboard/admin/users?tab=verifications&highlight=${user._id}`,
           sendEmail: true,
         }).catch(() => {});
         if (io) {

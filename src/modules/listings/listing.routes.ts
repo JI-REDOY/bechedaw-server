@@ -545,7 +545,7 @@ router.patch(
           status === 'approved'
             ? `Your listing "${listing.title}" is now live on the Bechedaw.com marketplace.`
             : `Your listing "${listing.title}" was rejected. Reason: ${listing.rejectionReason}`,
-        link: status === 'approved' ? `/listings/${listing._id}` : '/dashboard/seller/listings',
+        link: status === 'approved' ? `/listings/${listing._id}` : `/dashboard/seller/listings?highlight=${listing._id}`,
         sendEmail: true,
       });
     }

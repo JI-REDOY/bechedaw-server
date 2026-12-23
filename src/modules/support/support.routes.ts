@@ -87,7 +87,7 @@ router.post(
             type: 'system',
             title: `New Support Ticket (${TOPIC_LABELS[topic] || topic})`,
             message: `${name} (${email}) wrote: "${message.slice(0, 140)}${message.length > 140 ? '...' : ''}"`,
-            link: '/dashboard/admin/support',
+            link: `/dashboard/admin/support?ticket=${ticket._id}`,
             sendEmail: true,
           });
         } catch {
@@ -330,7 +330,7 @@ router.patch(
           type: 'system',
           title: 'Support Team Replied to Your Inquiry',
           message: `Ticket #${ticket._id.toString().slice(-6).toUpperCase()}: "${cleanReply.slice(0, 120)}${cleanReply.length > 120 ? '...' : ''}"`,
-          link: '/dashboard/user/support',
+          link: `/dashboard/user/support?ticket=${ticket._id}`,
         }).catch(() => {});
       }
     }
