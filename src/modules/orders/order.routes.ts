@@ -482,7 +482,7 @@ router.patch(
   }),
 );
 
-// Buyer requests refund for paid order
+// Buyer requests return & refund (delivered items go through Buyer -> Ship Back -> Seller Confirms -> Admin Refunds)
 router.post(
   '/:id/refund-request',
   requireAuth,
@@ -497,20 +497,171 @@ router.post(
       throw new AppError(400, 'This order is not eligible for a refund request.');
     }
 
+    const reason = optionalText(req.body.reason, 500) || 'Buyer requested return & refund.';
+    const requiresReturn = order.status === 'delivered';
+
     order.refundRequested = true;
-    order.refundReason = optionalText(req.body.reason, 500) || 'Buyer requested refund.';
+    order.refundReason = reason;
+    order.returnStage = requiresReturn ? 'requested' : 'return_received';
     order.timeline.push({
-      status: 'refund_requested',
-      note: order.refundReason,
+      status: requiresReturn ? 'return_requested' : 'refund_requested',
+      note: requiresReturn
+        ? `Return requested by buyer: ${reason}. Please ship the item back to the seller.`
+        : `Pre-delivery refund requested by buyer: ${reason}. Forwarded to admin.`,
       at: new Date(),
     });
     await order.save();
 
-    res.json({ success: true, message: 'Refund request submitted for admin review.', data: order });
+    if (requiresReturn) {
+      await createNotification({
+        userId: order.sellerId,
+        type: 'order_status',
+        title: 'Return & Refund Requested',
+        message: `Buyer requested a return for "${order.listingSnapshot.title}". Reason: ${reason}`,
+        link: `/dashboard/user/orders/${order._id}`,
+        sendEmail: true,
+      }).catch(() => {});
+    } else {
+      const admins = await UserModel.find({ role: 'admin', isBanned: { $ne: true } }).select('_id');
+      await Promise.all(
+        admins.map((admin) =>
+          createNotification({
+            userId: admin._id,
+            type: 'order_status',
+            title: 'Pre-Delivery Refund Requested',
+            message: `Order #${order._id.toString().slice(-8).toUpperCase()} (${order.listingSnapshot.title}) requested a refund before delivery.`,
+            link: '/dashboard/admin/orders',
+            sendEmail: true,
+          }).catch(() => {}),
+        ),
+      );
+    }
+
+    res.json({
+      success: true,
+      message: requiresReturn
+        ? 'Return requested! Please ship the item back to the seller so they can confirm and request your refund.'
+        : 'Refund request submitted directly for admin review.',
+      data: order,
+    });
   }),
 );
 
-// Admin processes refund
+// Step 2 (Delivered Return): Buyer marks the product as shipped back to the seller
+router.patch(
+  '/:id/return-ship',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    if (order.buyerId.toString() !== req.user!._id.toString()) {
+      throw new AppError(403, 'Only the buyer can mark the return item as shipped.');
+    }
+    if (order.paymentStatus !== 'paid' || order.status !== 'delivered' || !order.refundRequested) {
+      throw new AppError(400, 'No active return request found for this order.');
+    }
+    if (order.returnStage !== 'requested') {
+      throw new AppError(400, 'Return item has already been shipped back.');
+    }
+
+    const trackingNote =
+      optionalText(req.body.trackingNote, 300) || 'Item shipped back to seller by buyer.';
+    const now = new Date();
+    order.returnStage = 'return_shipped';
+    order.returnTrackingNote = trackingNote;
+    order.returnShippedAt = now;
+    order.timeline.push({
+      status: 'return_shipped',
+      note: `Buyer shipped item back to seller. ${trackingNote}`,
+      at: now,
+    });
+    await order.save();
+
+    await createNotification({
+      userId: order.sellerId,
+      type: 'order_status',
+      title: 'Return Item Shipped Back',
+      message: `Buyer shipped back "${order.listingSnapshot.title}". Once you receive & verify it, confirm receipt to request admin refund. (${trackingNote})`,
+      link: `/dashboard/user/orders/${order._id}`,
+      sendEmail: true,
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: 'Return marked as shipped! Seller has been notified to confirm receipt.',
+      data: order,
+    });
+  }),
+);
+
+// Step 3 (Delivered Return): Seller confirms item received back & requests Admin to issue the refund
+router.patch(
+  '/:id/return-confirm',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const order = await OrderModel.findById(req.params.id);
+    if (!order) throw new AppError(404, 'Order not found.');
+
+    const uid = req.user!._id.toString();
+    const isSeller = order.sellerId.toString() === uid;
+    const isAdmin = req.user!.role === 'admin';
+
+    if (!isSeller && !isAdmin) {
+      throw new AppError(403, 'Only the seller can confirm return receipt.');
+    }
+    if (order.paymentStatus !== 'paid' || !order.refundRequested) {
+      throw new AppError(400, 'No active return request found for this order.');
+    }
+    if (!['requested', 'return_shipped'].includes(order.returnStage || 'none')) {
+      throw new AppError(400, 'Return receipt has already been confirmed.');
+    }
+
+    const sellerNote =
+      optionalText(req.body.note, 300) ||
+      'Seller confirmed receiving the returned item and requested admin to refund the buyer.';
+    const now = new Date();
+    order.returnStage = 'return_received';
+    order.returnReceivedAt = now;
+    order.sellerApprovedRefundAt = now;
+    order.timeline.push({
+      status: 'return_received',
+      note: sellerNote,
+      at: now,
+    });
+    await order.save();
+
+    const admins = await UserModel.find({ role: 'admin', isBanned: { $ne: true } }).select('_id');
+    await Promise.all([
+      ...admins.map((admin) =>
+        createNotification({
+          userId: admin._id,
+          type: 'order_status',
+          title: 'Seller Requested Buyer Refund',
+          message: `Seller confirmed receiving "${order.listingSnapshot.title}" back (#${order._id.toString().slice(-8).toUpperCase()}). Ready to issue refund of ৳${order.amount.toLocaleString()}.`,
+          link: '/dashboard/admin/orders',
+          sendEmail: true,
+        }).catch(() => {}),
+      ),
+      createNotification({
+        userId: order.buyerId,
+        type: 'order_status',
+        title: 'Seller Received Return — Refund Requested',
+        message: `The seller received "${order.listingSnapshot.title}" back and requested admin to process your ৳${order.amount.toLocaleString()} refund.`,
+        link: `/dashboard/user/orders/${order._id}`,
+        sendEmail: true,
+      }).catch(() => {}),
+    ]);
+
+    res.json({
+      success: true,
+      message: 'Return received confirmed! Refund request sent to Admin.',
+      data: order,
+    });
+  }),
+);
+
+// Step 4: Admin processes refund
 router.patch(
   '/admin/:id/refund',
   requireAuth,
@@ -528,6 +679,7 @@ router.patch(
     order.status = 'refunded';
     order.paymentStatus = 'refunded';
     order.refundRequested = false;
+    order.returnStage = 'completed';
     order.refundedAt = refundedAt;
     order.refundTransactionId = refundRef;
     order.refundReason = optionalText(req.body.reason, 500) || order.refundReason || 'Refund processed by admin.';

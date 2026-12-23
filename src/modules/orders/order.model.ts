@@ -8,6 +8,12 @@ export type OrderStatus =
   | 'cancelled'
   | 'refunded';
 export type OrderPaymentStatus = 'unpaid' | 'paid' | 'failed' | 'refunded';
+export type ReturnStage =
+  | 'none'
+  | 'requested'
+  | 'return_shipped'
+  | 'return_received'
+  | 'completed';
 
 export interface IShippingAddress {
   fullName: string;
@@ -42,6 +48,11 @@ export interface IOrder extends Document {
   timeline: IOrderTimelineEntry[];
   refundRequested: boolean;
   refundReason?: string;
+  returnStage?: ReturnStage;
+  returnTrackingNote?: string;
+  returnShippedAt?: Date | null;
+  returnReceivedAt?: Date | null;
+  sellerApprovedRefundAt?: Date | null;
   refundedAt?: Date | null;
   refundTransactionId?: string;
   createdAt: Date;
@@ -89,6 +100,15 @@ const orderSchema = new Schema<IOrder>(
     ],
     refundRequested: { type: Boolean, default: false },
     refundReason: { type: String, default: '' },
+    returnStage: {
+      type: String,
+      enum: ['none', 'requested', 'return_shipped', 'return_received', 'completed'],
+      default: 'none',
+    },
+    returnTrackingNote: { type: String, default: '' },
+    returnShippedAt: { type: Date, default: null },
+    returnReceivedAt: { type: Date, default: null },
+    sellerApprovedRefundAt: { type: Date, default: null },
     refundedAt: { type: Date, default: null },
     refundTransactionId: { type: String, default: '' },
   },
