@@ -3,6 +3,7 @@ import { NotificationModel, NotificationType } from './notification.model.js';
 import { UserModel } from '../users/user.model.js';
 import { sendEmailNotification } from '../../utils/email.js';
 import { escapeHtml } from '../../utils/security.js';
+import { getSocketIO } from '../chat/chat.socket.js';
 
 export async function createNotification(input: {
   userId: string | Types.ObjectId;
@@ -19,6 +20,23 @@ export async function createNotification(input: {
     message: input.message,
     link: input.link || '',
   });
+
+  // Push real-time update to the user's authenticated Socket.IO room (no page refresh needed!)
+  try {
+    const io = getSocketIO();
+    if (io) {
+      io.to(`user:${String(input.userId)}`).emit('data:updated', {
+        id: String(notification._id),
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        link: input.link || '',
+        at: Date.now(),
+      });
+    }
+  } catch {
+    // non-fatal if socket server is not yet attached
+  }
 
   if (input.sendEmail) {
     const user = await UserModel.findById(input.userId).select('email name');

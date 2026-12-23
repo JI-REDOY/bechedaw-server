@@ -19,15 +19,17 @@ src/
 ├── seed/             # seed.ts (3 roles + pending seller + 6 categories + 16 listings + orders/reviews)
 └── modules/
     ├── auth/               # BetterAuth + MongoDB Adapter + JWT Plugin + password policy hook
-    ├── users/              # Profile, Wishlist, Admin user/seller management
+    ├── users/              # Profile, Wishlist, Follow Sellers, Admin user/seller management + violationCount
     ├── categories/         # Category CRUD + delete protection when listings exist
-    ├── listings/           # Challenge 2 Search/Filter/Sort/Pagination, Seller CRUD, Moderation, Price-Drop Alerts
+    ├── listings/           # Challenge 2 Search/Filter/Sort/Pagination, Seller CRUD, Moderation, Price-Drop & Follower Alerts
+    ├── offers/             # Make an Offer bargaining (max 5 counters/side, turn-based, accepted-offer cancel violation report)
+    ├── reports/            # Listing reports & Buyer Violation Admin queue (dismiss, hide, warn/ban buyer or seller)
     ├── sellerApplications/ # Upgrade workflow + NID review
     ├── orders/             # Server-priced Orders, Timeline, Ship/Deliver/Cancel/Refund, Paid & Refund PDFKit Receipts
     ├── payments/           # Stripe & SSLCommerz (Demo UI) verification, 60s atomic checkout lock, duplicate payment guards
     ├── brandPromotions/    # Paid homepage marquee subscriptions, Live/Pause toggle, expiry, PDF receipts
     ├── reviews/            # Delivered-order verified reviews (1 per order) + Testimonials
-    ├── analytics/          # Challenge 4 MongoDB Aggregation Pipelines + anti-spam Telegram live visitor alerts
+    ├── analytics/          # Challenge 4 MongoDB Aggregation Pipelines + sidebar action badges + Telegram live visitor alerts
     ├── ai/                 # Challenge 1 Bechedaw Assistant (Google Gemini, EN/বাংলা/Banglish, price drops, live DB)
     ├── chat/               # Socket.io real-time buyer-seller messaging
     ├── notifications/      # In-app + Nodemailer email notifications
@@ -38,7 +40,7 @@ src/
 ---
 
 ## MongoDB Collections
-`users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `sellerApplications`, `brandPromotions`, `contactMessages`, `newsletterSubscribers`, `conversations`, `messages`, `notifications` (+ BetterAuth `session`, `account`, `jwks`, `verification`).
+`users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `offers`, `listingReports`, `sellerApplications`, `brandPromotions`, `contactMessages`, `newsletterSubscribers`, `conversations`, `messages`, `notifications` (+ BetterAuth `session`, `account`, `jwks`, `verification`).
 
 ---
 

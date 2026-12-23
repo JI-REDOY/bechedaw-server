@@ -1,7 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import mongoose from 'mongoose';
-import { invalidateAuthUserCache, requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
+import { invalidateAuthUserCache, optionalAuth, requireAuth, requireRole } from '../../middlewares/auth.middleware.js';
 import { validateRequest } from '../../middlewares/validate.middleware.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { UserModel } from './user.model.js';
@@ -92,6 +92,7 @@ router.patch(
 // Public safe profile card (NO email, phone, address, or raw NID leaked!)
 router.get(
   '/public/:id',
+  optionalAuth,
   asyncHandler(async (req: Request, res: Response) => {
     const id = String(req.params.id);
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -105,29 +106,34 @@ router.get(
       throw new AppError(404, 'Profile not found.');
     }
 
-    const [listings, completedOrders, ratingAgg, recentReviews] = await Promise.all([
-      ListingModel.find({
-        sellerId: user._id,
-        status: { $in: ['approved', 'active'] },
-      })
-        .populate('categoryId', 'name slug')
-        .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus')
-        .sort({ createdAt: -1 })
-        .limit(12),
-      OrderModel.countDocuments({
-        $or: [{ sellerId: user._id }, { buyerId: user._id }],
-        status: 'delivered',
-      }),
-      ReviewModel.aggregate([
-        { $match: { sellerId: user._id } },
-        { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } },
-      ]),
-      ReviewModel.find({ sellerId: user._id })
-        .populate('reviewerId', 'name profileImage isIdentityVerified')
-        .populate('listingId', 'title')
-        .sort({ createdAt: -1 })
-        .limit(6),
-    ]);
+    const [listings, completedOrders, ratingAgg, recentReviews, followerCount, isFollowingDoc] =
+      await Promise.all([
+        ListingModel.find({
+          sellerId: user._id,
+          status: { $in: ['approved', 'active'] },
+        })
+          .populate('categoryId', 'name slug')
+          .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus')
+          .sort({ createdAt: -1 })
+          .limit(12),
+        OrderModel.countDocuments({
+          $or: [{ sellerId: user._id }, { buyerId: user._id }],
+          status: 'delivered',
+        }),
+        ReviewModel.aggregate([
+          { $match: { sellerId: user._id } },
+          { $group: { _id: null, avgRating: { $avg: '$rating' }, count: { $sum: 1 } } },
+        ]),
+        ReviewModel.find({ sellerId: user._id })
+          .populate('reviewerId', 'name profileImage isIdentityVerified')
+          .populate('listingId', 'title')
+          .sort({ createdAt: -1 })
+          .limit(6),
+        UserModel.countDocuments({ following: user._id, isBanned: { $ne: true } }),
+        req.user
+          ? UserModel.exists({ _id: req.user._id, following: user._id })
+          : Promise.resolve(null),
+      ]);
 
     res.json({
       success: true,
@@ -150,9 +156,65 @@ router.get(
           completedTrades: completedOrders,
           avgRating: ratingAgg[0]?.avgRating ? Number(ratingAgg[0].avgRating.toFixed(1)) : 0,
           reviewCount: ratingAgg[0]?.count || 0,
+          followerCount,
         },
+        isFollowing: Boolean(isFollowingDoc),
         listings,
         recentReviews,
+      },
+    });
+  }),
+);
+
+// Toggle following a seller/user for new approved listing drop notifications
+router.post(
+  '/follow/:sellerId',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const targetId = String(req.params.sellerId);
+    if (!mongoose.Types.ObjectId.isValid(targetId)) {
+      throw new AppError(400, 'Invalid seller ID.');
+    }
+    if (targetId === req.user!._id.toString()) {
+      throw new AppError(400, 'You cannot follow your own profile.');
+    }
+
+    const target = await UserModel.findById(targetId).select('_id name isBanned');
+    if (!target || target.isBanned) {
+      throw new AppError(404, 'Seller profile not found.');
+    }
+
+    const me = await UserModel.findById(req.user!._id).select('name following');
+    if (!me) throw new AppError(404, 'User not found.');
+
+    const currentlyFollowing = (me.following || []).some(
+      (id: mongoose.Types.ObjectId) => id.toString() === targetId,
+    );
+
+    if (currentlyFollowing) {
+      await UserModel.updateOne({ _id: me._id }, { $pull: { following: target._id } });
+    } else {
+      await UserModel.updateOne({ _id: me._id }, { $addToSet: { following: target._id } });
+      await createNotification({
+        userId: target._id,
+        type: 'new_follower',
+        title: 'New Follower!',
+        message: `${me.name} started following your Bechedaw shop for new listing alerts.`,
+        link: `/users/${target._id}`,
+      }).catch(() => undefined);
+    }
+
+    const followerCount = await UserModel.countDocuments({
+      following: target._id,
+      isBanned: { $ne: true },
+    });
+
+    res.json({
+      success: true,
+      message: currentlyFollowing ? 'Unfollowed seller.' : 'Following seller — you will be alerted on new drops!',
+      data: {
+        following: !currentlyFollowing,
+        followerCount,
       },
     });
   }),

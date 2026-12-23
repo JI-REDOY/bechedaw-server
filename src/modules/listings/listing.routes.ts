@@ -15,6 +15,7 @@ import { OrderModel } from '../orders/order.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { UserModel } from '../users/user.model.js';
 import { createNotification } from '../notifications/notification.service.js';
+import { getSocketIO } from '../chat/chat.socket.js';
 import { safeContainsRegex } from '../../utils/security.js';
 import { AppError } from '../../utils/appError.js';
 import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
@@ -535,6 +536,14 @@ router.patch(
       listing.rejectionReason = '';
     }
     await listing.save();
+    try {
+      getSocketIO()?.emit('marketplace:listing-updated', {
+        listingId: String(listing._id),
+        status: listing.status,
+      });
+    } catch {
+      // non-fatal
+    }
 
     if (status === 'approved' || status === 'rejected') {
       await createNotification({
@@ -548,6 +557,26 @@ router.patch(
         link: status === 'approved' ? `/listings/${listing._id}` : `/dashboard/seller/listings?highlight=${listing._id}`,
         sendEmail: true,
       });
+
+      // Notify followers when a followed seller gets a new approved listing
+      if (status === 'approved') {
+        const [followers, sellerDoc] = await Promise.all([
+          UserModel.find({ following: listing.sellerId, isBanned: { $ne: true } }).select('_id'),
+          UserModel.findById(listing.sellerId).select('businessName name'),
+        ]);
+        const shopName = sellerDoc?.businessName || sellerDoc?.name || 'A seller you follow';
+        await Promise.allSettled(
+          followers.map((f) =>
+            createNotification({
+              userId: f._id,
+              type: 'new_listing_from_followed',
+              title: `New Drop from ${shopName}`,
+              message: `${shopName} just listed "${listing.title}" at ৳${listing.price.toLocaleString('en-US')}.`,
+              link: `/listings/${listing._id}`,
+            }),
+          ),
+        );
+      }
     }
 
     res.json({ success: true, message: `Listing marked as ${status}.`, data: listing });

@@ -16,6 +16,10 @@ import { PaymentModel } from '../payments/payment.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
 import { SellerApplicationModel } from '../sellerApplications/sellerApplication.model.js';
 import { BrandPromotionModel } from '../brandPromotions/brandPromotion.model.js';
+import { ConversationModel, MessageModel } from '../chat/chat.model.js';
+import { OfferModel } from '../offers/offer.model.js';
+import { ListingReportModel } from '../reports/report.model.js';
+import { ContactMessageModel } from '../support/support.model.js';
 
 const router = Router();
 
@@ -24,6 +28,130 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 function formatMonthLabel(year: number, month: number) {
   return `${MONTH_NAMES[(month - 1) % 12]} ${String(year).slice(-2)}`;
 }
+
+// ================= SIDEBAR LIVE ACTION & UNREAD BADGES =================
+
+router.get(
+  '/sidebar-badges',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const me = req.user!;
+    const badges: Record<string, number> = {};
+
+    // Unread chat count (matches /chat/unread-count exact scoping)
+    const convFilter =
+      me.role === 'admin'
+        ? { $or: [{ participants: me._id }, { type: 'admin_seller' }] }
+        : { participants: me._id };
+    const convs = await ConversationModel.find(convFilter).select('_id').lean();
+    if (convs.length > 0) {
+      const unreadChat = await MessageModel.countDocuments({
+        conversationId: { $in: convs.map((c) => c._id) },
+        senderId: { $ne: me._id },
+        readBy: { $ne: me._id },
+      });
+      if (unreadChat > 0) badges['/dashboard/messages'] = unreadChat;
+    }
+
+    if (me.role === 'admin') {
+      const [
+        pendingNid,
+        pendingSellers,
+        pendingListings,
+        openReports,
+        pendingRefunds,
+        openSupport,
+      ] = await Promise.all([
+        UserModel.countDocuments({ verificationStatus: 'pending', isBanned: { $ne: true } }),
+        SellerApplicationModel.countDocuments({ status: 'pending' }),
+        ListingModel.countDocuments({ status: 'pending' }),
+        ListingReportModel.countDocuments({ status: 'open' }),
+        OrderModel.countDocuments({
+          $or: [
+            { refundRequested: true, status: { $nin: ['refunded', 'cancelled'] } },
+            { returnStage: 'return_received', status: { $ne: 'refunded' } },
+          ],
+        }),
+        ContactMessageModel.countDocuments({ status: { $in: ['open', 'in_progress'] } }),
+      ]);
+
+      if (pendingNid > 0) badges['/dashboard/admin/users'] = pendingNid;
+      if (pendingSellers > 0) badges['/dashboard/admin/sellers'] = pendingSellers;
+      if (pendingListings > 0) badges['/dashboard/admin/listings'] = pendingListings;
+      if (openReports > 0) badges['/dashboard/admin/reports'] = openReports;
+      if (pendingRefunds > 0) badges['/dashboard/admin/orders'] = pendingRefunds;
+      if (openSupport > 0) badges['/dashboard/admin/support'] = openSupport;
+    } else if (me.role === 'seller') {
+      const [
+        listingAttention,
+        salesToAct,
+        pendingOffers,
+        buyerOrdersToAct,
+        buyerOffersToAct,
+        activeSupport,
+      ] = await Promise.all([
+        ListingModel.countDocuments({
+          sellerId: me._id,
+          status: { $in: ['pending', 'rejected'] },
+        }),
+        OrderModel.countDocuments({
+          sellerId: me._id,
+          $or: [
+            { status: 'confirmed', paymentStatus: 'paid' },
+            { returnStage: 'return_shipped' },
+          ],
+        }),
+        OfferModel.countDocuments({ sellerId: me._id, status: 'pending' }),
+        OrderModel.countDocuments({
+          buyerId: me._id,
+          $or: [
+            { status: 'shipped' },
+            { status: 'pending', paymentStatus: 'unpaid' },
+          ],
+        }),
+        OfferModel.countDocuments({
+          buyerId: me._id,
+          status: { $in: ['countered', 'accepted'] },
+        }),
+        ContactMessageModel.countDocuments({
+          $or: [{ userId: me._id }, { email: me.email }],
+          status: { $in: ['open', 'in_progress'] },
+        }),
+      ]);
+
+      if (listingAttention > 0) badges['/dashboard/seller/listings'] = listingAttention;
+      if (salesToAct > 0) badges['/dashboard/seller/sales'] = salesToAct;
+      if (pendingOffers > 0) badges['/dashboard/seller/offers'] = pendingOffers;
+      if (buyerOrdersToAct > 0) badges['/dashboard/seller/purchases'] = buyerOrdersToAct;
+      if (buyerOffersToAct > 0) badges['/dashboard/user/offers'] = buyerOffersToAct;
+      if (activeSupport > 0) badges['/dashboard/user/support'] = activeSupport;
+    } else {
+      const [buyerOrdersToAct, buyerOffersToAct, activeSupport] = await Promise.all([
+        OrderModel.countDocuments({
+          buyerId: me._id,
+          $or: [
+            { status: 'shipped' },
+            { status: 'pending', paymentStatus: 'unpaid' },
+          ],
+        }),
+        OfferModel.countDocuments({
+          buyerId: me._id,
+          status: { $in: ['countered', 'accepted'] },
+        }),
+        ContactMessageModel.countDocuments({
+          $or: [{ userId: me._id }, { email: me.email }],
+          status: { $in: ['open', 'in_progress'] },
+        }),
+      ]);
+
+      if (buyerOrdersToAct > 0) badges['/dashboard/user/orders'] = buyerOrdersToAct;
+      if (buyerOffersToAct > 0) badges['/dashboard/user/offers'] = buyerOffersToAct;
+      if (activeSupport > 0) badges['/dashboard/user/support'] = activeSupport;
+    }
+
+    res.json({ success: true, data: badges });
+  }),
+);
 
 // ================= 1. USER (BUYER) DASHBOARD ANALYTICS =================
 
