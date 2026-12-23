@@ -2,7 +2,9 @@
 
 > **Purpose:** Modular Express.js + TypeScript + MongoDB backend powering **Bechedaw.com** — featuring BetterAuth with MongoDB Adapter & JWT RBAC, Stripe & SSLCommerz server-verified payments, Google Gemini AI shopping assistant, MongoDB Aggregation analytics, Socket.io real-time messaging, Cloudinary uploads, PDFKit receipts, and Nodemailer notifications.
 
-## Repository Links
+## Live & Repository Links
+- **Live Server API:** https://bechedaw-server-fltz.onrender.com (Health: `/api/health`)
+- **Live Site URL:** https://bechedaw-x.vercel.app
 - **Server Repository:** https://github.com/JI-REDOY/bechedaw-server
 - **Client Repository:** https://github.com/JI-REDOY/bechedaw-client
 
@@ -21,11 +23,12 @@ src/
     ├── categories/         # Category CRUD + delete protection when listings exist
     ├── listings/           # Challenge 2 Search/Filter/Sort/Pagination, Seller CRUD, Moderation, Price-Drop Alerts
     ├── sellerApplications/ # Upgrade workflow + NID review
-    ├── orders/             # Server-priced Orders, Timeline, Ship/Deliver/Cancel/Refund, PDFKit Receipt
-    ├── payments/           # Stripe & SSLCommerz server-side verification + duplicate payment guards
+    ├── orders/             # Server-priced Orders, Timeline, Ship/Deliver/Cancel/Refund, Paid & Refund PDFKit Receipts
+    ├── payments/           # Stripe & SSLCommerz (Demo UI) verification, 60s atomic checkout lock, duplicate payment guards
+    ├── brandPromotions/    # Paid homepage marquee subscriptions, Live/Pause toggle, expiry, PDF receipts
     ├── reviews/            # Delivered-order verified reviews (1 per order) + Testimonials
-    ├── analytics/          # Challenge 4 MongoDB Aggregation Pipelines ($match, $group, $lookup, $project, $sort)
-    ├── ai/                 # Challenge 1 Bechedaw Assistant (Google Gemini grounded in live DB listings)
+    ├── analytics/          # Challenge 4 MongoDB Aggregation Pipelines + anti-spam Telegram live visitor alerts
+    ├── ai/                 # Challenge 1 Bechedaw Assistant (Google Gemini, EN/বাংলা/Banglish, price drops, live DB)
     ├── chat/               # Socket.io real-time buyer-seller messaging
     ├── notifications/      # In-app + Nodemailer email notifications
     ├── support/            # Real-time Contact Support tickets, replies, track-ticket & newsletter subscribers
@@ -35,7 +38,7 @@ src/
 ---
 
 ## MongoDB Collections
-`users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `sellerApplications`, `contactMessages`, `newsletterSubscribers`, `conversations`, `messages`, `notifications` (+ BetterAuth `session`, `account`, `jwks`, `verification`).
+`users`, `categories`, `listings`, `orders`, `payments`, `reviews`, `sellerApplications`, `brandPromotions`, `contactMessages`, `newsletterSubscribers`, `conversations`, `messages`, `notifications` (+ BetterAuth `session`, `account`, `jwks`, `verification`).
 
 ---
 
@@ -63,7 +66,7 @@ cd bechedaw-server
 npm install
 ```
 
-Configure `.env` with `MONGODB_URI`, `BETTER_AUTH_SECRET`, `STRIPE_SECRET_KEY`, `SSLCZ_STORE_ID`, `SSLCZ_STORE_PASSWD`, `GEMINI_API_KEY`, `CLOUDINARY_*`, and optional `SMTP_*`.
+Configure `.env` with `MONGODB_URI`, `BETTER_AUTH_SECRET`, `STRIPE_SECRET_KEY`, `SSLCZ_STORE_ID`, `SSLCZ_STORE_PASSWD`, `GEMINI_API_KEY`, `CLOUDINARY_*`, optional `SMTP_*`, and optional `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` for live visitor alerts.
 
 Seed sample data and start the server:
 ```bash
