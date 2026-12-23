@@ -9,6 +9,8 @@ import { env } from '../../config/env.js';
 import { OrderModel } from '../orders/order.model.js';
 import { PaymentModel } from './payment.model.js';
 import { ListingModel } from '../listings/listing.model.js';
+import { OfferModel } from '../offers/offer.model.js';
+import { getSocketIO } from '../chat/chat.socket.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { AppError } from '../../utils/appError.js';
 import { invalidateCachePrefix } from '../../utils/cache.js';
@@ -119,6 +121,16 @@ async function finalizeVerifiedPayment(params: {
     { upsert: true, new: true },
   );
 
+  // Consume any accepted bargain offer for this buyer+listing so it cannot be reused
+  await OfferModel.updateMany(
+    {
+      listingId: order.listingId,
+      buyerId: order.buyerId,
+      status: 'accepted',
+    },
+    { $set: { status: 'used' } },
+  ).catch(() => undefined);
+
   // Mark listing as sold atomically and clear any active checkout hold
   const claimedListing = await ListingModel.findOneAndUpdate(
     { _id: order.listingId, status: { $in: ['approved', 'active'] } },
@@ -126,6 +138,14 @@ async function finalizeVerifiedPayment(params: {
     { new: true },
   );
   invalidateCachePrefix('listings:', 'categories:');
+  try {
+    getSocketIO()?.emit('marketplace:listing-updated', {
+      listingId: String(order.listingId),
+      status: 'sold',
+    });
+  } catch {
+    // non-fatal
+  }
 
   if (!claimedListing) {
     // Money was captured but the item is no longer available (sold to someone else concurrently,

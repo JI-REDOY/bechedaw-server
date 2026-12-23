@@ -20,6 +20,8 @@ import { aiRoutes } from './modules/ai/ai.routes.js';
 import { chatRoutes } from './modules/chat/chat.routes.js';
 import { supportRoutes } from './modules/support/support.routes.js';
 import { brandPromotionRoutes } from './modules/brandPromotions/brandPromotion.routes.js';
+import { offerRoutes } from './modules/offers/offer.routes.js';
+import { reportRoutes } from './modules/reports/report.routes.js';
 import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js';
 
 export function createApp(): Application {
@@ -119,6 +121,8 @@ export function createApp(): Application {
   app.use('/api/chat', chatRoutes);
   app.use('/api/support', supportRoutes);
   app.use('/api/brand-promotions', brandPromotionRoutes);
+  app.use('/api/offers', offerRoutes);
+  app.use('/api/reports', reportRoutes);
 
   // 404 & Global Error Handler
   app.use(notFoundHandler);

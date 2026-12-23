@@ -12,6 +12,7 @@ import { OrderModel } from './order.model.js';
 import { ListingModel } from '../listings/listing.model.js';
 import { PaymentModel } from '../payments/payment.model.js';
 import { ReviewModel } from '../reviews/review.model.js';
+import { OfferModel } from '../offers/offer.model.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { streamOrderReceiptPdf } from './receipt.service.js';
 import { escapeRegex, optionalText, parseDateParam, safeContainsRegex } from '../../utils/security.js';
@@ -84,6 +85,16 @@ router.post(
       throw new AppError(409, 'This item has already been purchased.');
     }
 
+    // Check if buyer has an active accepted bargain offer strictly from MongoDB
+    const acceptedOffer = await OfferModel.findOne({
+      listingId: listing._id,
+      buyerId: buyer._id,
+      status: 'accepted',
+      agreedPrice: { $gt: 0, $lt: listing.price },
+      expiresAt: { $gt: now },
+    }).sort({ updatedAt: -1 });
+    const finalPrice = acceptedOffer?.agreedPrice ? Math.round(acceptedOffer.agreedPrice) : listing.price;
+
     // Reuse existing unpaid pending order by same buyer for same listing to avoid duplicate clutter
     const existingPending = await OrderModel.findOne({
       buyerId: buyer._id,
@@ -93,12 +104,14 @@ router.post(
     });
 
     if (existingPending) {
-      existingPending.amount = listing.price; // Always sync with DB price
+      existingPending.amount = finalPrice; // Strictly DB-derived (listing price or accepted offer)
       existingPending.shippingAddress = req.body.shippingAddress;
       await existingPending.save();
       return res.status(200).json({
         success: true,
-        message: 'Existing pending order updated.',
+        message: acceptedOffer
+          ? `Order updated with your accepted offer price (৳${finalPrice.toLocaleString('en-US')}).`
+          : 'Existing pending order updated.',
         data: existingPending,
       });
     }
@@ -110,14 +123,22 @@ router.post(
       listingSnapshot: {
         title: listing.title,
         image: listing.images[0] || '',
-        price: listing.price,
+        price: finalPrice,
         condition: listing.condition,
       },
-      amount: listing.price, // Strictly DB-derived — never trust frontend price
+      amount: finalPrice, // Strictly DB-derived — never trust frontend price
       status: 'pending',
       paymentStatus: 'unpaid',
       shippingAddress: req.body.shippingAddress,
-      timeline: [{ status: 'pending', note: 'Order created by buyer', at: new Date() }],
+      timeline: [
+        {
+          status: 'pending',
+          note: acceptedOffer
+            ? `Order created with accepted offer price ৳${finalPrice.toLocaleString('en-US')}`
+            : 'Order created by buyer',
+          at: new Date(),
+        },
+      ],
     });
 
     res.status(201).json({

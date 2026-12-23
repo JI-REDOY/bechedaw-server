@@ -10,6 +10,15 @@ export type NotificationType =
   | 'order_status'
   | 'price_drop'
   | 'new_message'
+  | 'offer_received'
+  | 'offer_accepted'
+  | 'offer_countered'
+  | 'offer_declined'
+  | 'listing_reported'
+  | 'buyer_violation'
+  | 'violation_warning'
+  | 'new_follower'
+  | 'new_listing_from_followed'
   | 'system';
 
 export interface INotification extends Document {
@@ -39,6 +48,15 @@ const notificationSchema = new Schema<INotification>(
         'order_status',
         'price_drop',
         'new_message',
+        'offer_received',
+        'offer_accepted',
+        'offer_countered',
+        'offer_declined',
+        'listing_reported',
+        'buyer_violation',
+        'violation_warning',
+        'new_follower',
+        'new_listing_from_followed',
         'system',
       ],
       required: true,

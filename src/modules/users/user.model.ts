@@ -24,7 +24,10 @@ export interface IUser extends Document {
   nidDocumentUrl?: string;
   identityVerifiedAt?: Date | null;
   isBanned: boolean;
+  violationCount: number;
+  lastViolationAt?: Date | null;
   wishlist: Types.ObjectId[];
+  following: Types.ObjectId[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -64,7 +67,10 @@ const userSchema = new Schema<IUser>(
     nidDocumentUrl: { type: String, default: '', select: false },
     identityVerifiedAt: { type: Date, default: null },
     isBanned: { type: Boolean, default: false, index: true },
+    violationCount: { type: Number, default: 0, min: 0 },
+    lastViolationAt: { type: Date, default: null },
     wishlist: [{ type: Schema.Types.ObjectId, ref: 'Listing' }],
+    following: [{ type: Schema.Types.ObjectId, ref: 'User', index: true }],
   },
   { timestamps: true, collection: 'users' },
 );
