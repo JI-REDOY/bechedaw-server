@@ -26,8 +26,8 @@ src/
     ├── reports/            # Listing reports & Buyer Violation Admin queue (dismiss, hide, warn/ban buyer or seller)
     ├── sellerApplications/ # Upgrade workflow + NID review
     ├── orders/             # Server-priced Orders, Timeline, Ship/Deliver/Cancel/Refund, Paid & Refund PDFKit Receipts
-    ├── payments/           # Stripe & SSLCommerz (Demo UI) verification, 60s atomic checkout lock, duplicate payment guards
-    ├── brandPromotions/    # Paid homepage marquee subscriptions, Live/Pause toggle, expiry, PDF receipts
+    ├── payments/           # Stripe & real SSLCommerz Sandbox/Live (val_id + IPN + /config), 60s lock, demo fallback
+    ├── brandPromotions/    # Paid marquee subscriptions (Stripe + real SSLCommerz), Live/Pause toggle, PDF receipts
     ├── reviews/            # Delivered-order verified reviews (1 per order) + Testimonials
     ├── analytics/          # Challenge 4 MongoDB Aggregation Pipelines + sidebar action badges + Telegram live visitor alerts
     ├── ai/                 # Challenge 1 Bechedaw Assistant (Google Gemini, EN/বাংলা/Banglish, price drops, live DB)
@@ -68,7 +68,7 @@ cd bechedaw-server
 npm install
 ```
 
-Configure `.env` with `MONGODB_URI`, `BETTER_AUTH_SECRET`, `STRIPE_SECRET_KEY`, `SSLCZ_STORE_ID`, `SSLCZ_STORE_PASSWD`, `GEMINI_API_KEY`, `CLOUDINARY_*`, optional `SMTP_*`, and optional `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` for live visitor alerts.
+Configure `.env` with `MONGODB_URI`, `BETTER_AUTH_SECRET`, `STRIPE_SECRET_KEY`, `SSLCZ_STORE_ID`, `SSLCZ_STORE_PASSWD`, `SSLCZ_IS_LIVE=false`, `SSLCZ_DEMO_MODE=false` (set `true` only for fallback demo modal), `GEMINI_API_KEY`, `CLOUDINARY_*`, optional `SMTP_*`, and optional `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` for live visitor alerts.
 
 Seed sample data and start the server:
 ```bash
