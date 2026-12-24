@@ -11,6 +11,7 @@ import { AppError } from '../../utils/appError.js';
 import { getCache, invalidateCachePrefix, setCache } from '../../utils/cache.js';
 import { createNotification } from '../notifications/notification.service.js';
 import { streamBrandPromoReceiptPdf } from '../orders/receipt.service.js';
+import { getSslCommerz, isSslValidationTrusted } from '../payments/payment.routes.js';
 import { BrandPromoPlanKey, BrandPromotionModel } from './brandPromotion.model.js';
 
 function requireSslDemoMode() {
@@ -394,6 +395,159 @@ router.post(
     });
   }),
 );
+
+/** Approved Seller: initialize REAL SSLCommerz (sandbox or live) payment for a brand promotion */
+router.post(
+  '/sslcommerz/init',
+  requireAuth,
+  requireApprovedSeller,
+  validateRequest(createIntentSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const sslcz = getSslCommerz();
+    const { planKey, brandName } = req.body as z.infer<typeof createIntentSchema>;
+    const plan = BRAND_PROMO_PLANS[planKey];
+    const resolvedBrand =
+      brandName?.trim() || req.user!.businessName?.trim() || req.user!.name || 'My Brand';
+    const transactionId = generatePromoTxnId().replace('BCHD-PRM-', 'BCHD-PRM-SSL-');
+
+    const promo = await BrandPromotionModel.create({
+      sellerId: req.user!._id,
+      brandName: resolvedBrand,
+      planKey: plan.key,
+      durationDays: plan.durationDays,
+      amount: plan.amount, // Strictly server-derived!
+      status: 'pending',
+      paymentStatus: 'unpaid',
+      transactionId,
+    });
+
+    const payload = {
+      total_amount: plan.amount,
+      currency: 'BDT',
+      tran_id: transactionId,
+      success_url: `${env.SERVER_URL}/api/brand-promotions/sslcommerz/success`,
+      fail_url: `${env.SERVER_URL}/api/brand-promotions/sslcommerz/fail`,
+      cancel_url: `${env.SERVER_URL}/api/brand-promotions/sslcommerz/cancel`,
+      ipn_url: `${env.SERVER_URL}/api/brand-promotions/sslcommerz/ipn`,
+      shipping_method: 'NO',
+      product_name: `Brand Marquee: ${resolvedBrand} (${plan.durationDays}d)`.slice(0, 100),
+      product_category: 'Brand Promotion',
+      product_profile: 'non-physical-goods',
+      cus_name: req.user!.name || resolvedBrand,
+      cus_email: req.user!.email,
+      cus_add1: req.user!.address || 'Dhaka, Bangladesh',
+      cus_add2: 'Bangladesh',
+      cus_city: 'Dhaka',
+      cus_state: 'Dhaka',
+      cus_postcode: '1200',
+      cus_country: 'Bangladesh',
+      cus_phone: req.user!.phone || '01700000000',
+      value_a: promo._id.toString(),
+    };
+
+    const apiResponse = (await Promise.race([
+      sslcz.init(payload),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('SSLCommerz gateway timed out')), 15000),
+      ),
+    ])) as {
+      GatewayPageURL?: string;
+      failedreason?: string;
+    };
+
+    if (!apiResponse?.GatewayPageURL) {
+      promo.status = 'failed';
+      await promo.save();
+      throw new AppError(
+        502,
+        apiResponse?.failedreason || 'Failed to initialize SSLCommerz payment session.',
+      );
+    }
+
+    res.status(200).json({
+      success: true,
+      data: {
+        gatewayUrl: apiResponse.GatewayPageURL,
+        promotionId: promo._id.toString(),
+        transactionId,
+      },
+    });
+  }),
+);
+
+async function verifyAndActivatePromoSsl(body: Record<string, unknown>) {
+  const tranId = typeof body.tran_id === 'string' ? body.tran_id : '';
+  const valId = typeof body.val_id === 'string' ? body.val_id : '';
+  if (!tranId || !valId) return { ok: false as const, reason: 'missing_params' };
+
+  const promo = await BrandPromotionModel.findOne({ transactionId: tranId });
+  if (!promo) return { ok: false as const, reason: 'unknown_transaction' };
+  if (promo.paymentStatus === 'paid' && promo.status === 'active') {
+    return { ok: true as const, alreadyProcessed: true };
+  }
+
+  const sslcz = getSslCommerz();
+  const validation = (await sslcz.validate({ val_id: valId })) as Record<string, unknown>;
+  if (!isSslValidationTrusted(validation, tranId, promo.amount)) {
+    promo.status = 'failed';
+    await promo.save();
+    return { ok: false as const, reason: 'invalid_tx' };
+  }
+
+  await activateBrandPromotion(promo, `sslcz_${tranId.slice(-12)}`);
+  return { ok: true as const, alreadyProcessed: false };
+}
+
+router.post('/sslcommerz/success', async (req: Request, res: Response) => {
+  try {
+    const result = await verifyAndActivatePromoSsl(req.body as Record<string, unknown>);
+    if (!result.ok) {
+      return res.redirect(`${env.CLIENT_URL}/promote?promo=failed&reason=${encodeURIComponent(result.reason)}`);
+    }
+    return res.redirect(`${env.CLIENT_URL}/promote?promo=success`);
+  } catch (err) {
+    console.error('[BrandPromo SSLCommerz success error]', err);
+    return res.redirect(`${env.CLIENT_URL}/promote?promo=failed&reason=verification_error`);
+  }
+});
+
+router.post(
+  '/sslcommerz/fail',
+  asyncHandler(async (req: Request, res: Response) => {
+    const tranId = typeof req.body.tran_id === 'string' ? req.body.tran_id : '';
+    if (tranId) {
+      await BrandPromotionModel.updateOne(
+        { transactionId: tranId, paymentStatus: 'unpaid' },
+        { $set: { status: 'failed' } },
+      );
+    }
+    return res.redirect(`${env.CLIENT_URL}/promote?promo=failed`);
+  }),
+);
+
+router.post(
+  '/sslcommerz/cancel',
+  asyncHandler(async (req: Request, res: Response) => {
+    const tranId = typeof req.body.tran_id === 'string' ? req.body.tran_id : '';
+    if (tranId) {
+      await BrandPromotionModel.updateOne(
+        { transactionId: tranId, paymentStatus: 'unpaid' },
+        { $set: { status: 'failed' } },
+      );
+    }
+    return res.redirect(`${env.CLIENT_URL}/promote?promo=cancelled`);
+  }),
+);
+
+router.post('/sslcommerz/ipn', async (req: Request, res: Response) => {
+  try {
+    const result = await verifyAndActivatePromoSsl(req.body as Record<string, unknown>);
+    return res.status(result.ok ? 200 : 400).json({ success: result.ok });
+  } catch (err) {
+    console.error('[BrandPromo SSLCommerz IPN error]', err);
+    return res.status(500).json({ success: false });
+  }
+});
 
 /** Approved Seller: start custom in-app SSLCommerz Sandbox Demo payment for a brand promotion */
 router.post(

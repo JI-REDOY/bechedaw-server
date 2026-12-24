@@ -29,7 +29,7 @@ function requireDemoMode() {
  * Server-side verification of an SSLCommerz validation response against our own records:
  * the validated transaction must be OUR tran_id, in BDT, for at least the DB order amount.
  */
-function isSslValidationTrusted(
+export function isSslValidationTrusted(
   validation: Record<string, unknown>,
   tranId: string,
   expectedAmount: number,
@@ -54,12 +54,33 @@ async function releaseListingHold(listingId: mongoose.Types.ObjectId | string, b
 
 const stripe = env.STRIPE_SECRET_KEY ? new Stripe(env.STRIPE_SECRET_KEY) : null;
 
-function getSslCommerz() {
+export function getSslCommerz() {
   if (!env.SSLCZ_STORE_ID || !env.SSLCZ_STORE_PASSWD) {
     throw new AppError(503, 'SSLCommerz credentials are not configured on the server.');
   }
   return new SSLCommerzPayment(env.SSLCZ_STORE_ID, env.SSLCZ_STORE_PASSWD, env.SSLCZ_IS_LIVE);
 }
+
+// Public non-secret payment gateway capability descriptor so clients switch cleanly between real SSLCommerz and demo mode
+router.get('/config', (_req: Request, res: Response) => {
+  const hasSslCreds = Boolean(env.SSLCZ_STORE_ID && env.SSLCZ_STORE_PASSWD);
+  const sslcommerzMode: 'live' | 'sandbox' | 'demo' | 'unavailable' =
+    hasSslCreds && !env.SSLCZ_DEMO_MODE
+      ? env.SSLCZ_IS_LIVE
+        ? 'live'
+        : 'sandbox'
+      : env.SSLCZ_DEMO_MODE
+        ? 'demo'
+        : 'unavailable';
+
+  res.status(200).json({
+    success: true,
+    data: {
+      sslcommerzMode,
+      stripeEnabled: Boolean(stripe),
+    },
+  });
+});
 
 function generateTransactionId(prefix: string) {
   return `BCHD-${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
@@ -615,7 +636,7 @@ router.post(
     const apiResponse = (await Promise.race([
       sslcz.init(payload),
       new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('SSLCommerz gateway timed out')), 7000),
+        setTimeout(() => reject(new Error('SSLCommerz gateway timed out')), 15000),
       ),
     ])) as {
       GatewayPageURL?: string;
