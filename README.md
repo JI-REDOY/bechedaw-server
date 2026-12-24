@@ -75,3 +75,10 @@ Seed sample data and start the server:
 npm run seed
 npm run dev
 ```
+
+---
+
+## Zero Cold-Start / Keep-Alive Setup
+Render Free Tier spins down after **15 minutes of inactivity**. Two safeguards prevent 10–15s delays:
+1. **GitHub Actions Keep-Alive (`.github/workflows/keep-alive.yml`):** Automatically pings `/api/health` every **10 minutes** (free on public repositories) to keep the Node server and MongoDB connection pool warm 24/7.
+2. **Optional External Monitor:** You can also add a free HTTP(s) monitor on **UptimeRobot** or **cron-job.org** targeting `https://bechedaw-server-fltz.onrender.com/api/health` (every 5–10 minutes). `/api/health` reports `dbConnected` and `uptimeSeconds` without issuing heavy database queries.

@@ -4,6 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
+import mongoose from 'mongoose';
 import { env } from './config/env.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { userRoutes } from './modules/users/user.routes.js';
@@ -102,6 +103,8 @@ export function createApp(): Application {
       success: true,
       service: 'Bechedaw.com API',
       status: 'healthy',
+      dbConnected: mongoose.connection.readyState === 1,
+      uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     });
   });
