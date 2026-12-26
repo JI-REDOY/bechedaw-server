@@ -34,14 +34,19 @@ router.use((req, res, next) => {
   next();
 });
 
-async function attachSellerRatings<T extends { toObject?: () => Record<string, unknown>; sellerId?: unknown }>(
-  items: T[],
+async function attachSellerRatings(
+  items: unknown[],
 ): Promise<Array<Record<string, unknown>>> {
+  const normalized = items.map((item) => {
+    const rec = item as { toObject?: () => Record<string, unknown> };
+    return typeof rec?.toObject === 'function' ? rec.toObject() : (item as Record<string, unknown>);
+  });
+
   const sellerIds = Array.from(
     new Set(
-      items
-        .map((item) => {
-          const seller = item.sellerId as { _id?: unknown } | string | null | undefined;
+      normalized
+        .map((obj) => {
+          const seller = obj.sellerId as { _id?: unknown } | string | null | undefined;
           const id = seller && typeof seller === 'object' ? seller._id : seller;
           return id ? String(id) : '';
         })
@@ -73,8 +78,7 @@ async function attachSellerRatings<T extends { toObject?: () => Record<string, u
     }
   }
 
-  return items.map((item) => {
-    const obj = typeof item.toObject === 'function' ? item.toObject() : (item as Record<string, unknown>);
+  return normalized.map((obj) => {
     const seller = obj.sellerId as { _id?: unknown } | string | null | undefined;
     const sid = seller && typeof seller === 'object' ? String(seller._id || '') : String(seller || '');
     const stat = ratingMap.get(sid);
@@ -205,7 +209,8 @@ router.get(
         .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus address')
         .sort(sortQuery)
         .skip(skip)
-        .limit(limitNum),
+        .limit(limitNum)
+        .lean(),
       ListingModel.countDocuments(filter),
     ]);
 
@@ -221,7 +226,7 @@ router.get(
         totalPages: Math.ceil(total / limitNum),
       },
     };
-    setCache(cacheKey, payload, 25_000);
+    setCache(cacheKey, payload, 60_000);
     res.json(payload);
   }),
 );
@@ -244,11 +249,12 @@ router.get(
       .populate('categoryId', 'name slug')
       .populate('sellerId', 'name businessName profileImage sellerStatus isIdentityVerified verificationStatus')
       .sort({ createdAt: -1 })
-      .limit(8);
+      .limit(8)
+      .lean();
 
     const enrichedItems = await attachSellerRatings(items);
     const payload = { success: true, data: enrichedItems };
-    setCache(cacheKey, payload, 25_000);
+    setCache(cacheKey, payload, 60_000);
     res.json(payload);
   }),
 );

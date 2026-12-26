@@ -2,8 +2,8 @@ name: Keep Render Server Awake
 
 on:
   schedule:
-    # Ping every 10 minutes to stay inside Render Free Tier's 15-minute idle timeout
-    - cron: '*/10 * * * *'
+    # Ping every 5 minutes (buffers GitHub Actions cron jitter against Render's 15-min idle sleep)
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:
