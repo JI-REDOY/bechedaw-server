@@ -43,6 +43,7 @@ router.get(
     const cacheKey = `categories:list:${includeInactive ? 'all' : 'active'}`;
     const cached = getCache<Record<string, unknown>>(cacheKey);
     if (cached) {
+      res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
       res.json(cached);
       return;
     }
@@ -78,6 +79,7 @@ router.get(
 
     const payload = { success: true, data: categories };
     setCache(cacheKey, payload, 45_000);
+    res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
     res.json(payload);
   }),
 );

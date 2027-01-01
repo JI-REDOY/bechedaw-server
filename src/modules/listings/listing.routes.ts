@@ -113,6 +113,7 @@ router.get(
     const cacheKey = `listings:list:${req.originalUrl}`;
     const cached = getCache<Record<string, unknown>>(cacheKey);
     if (cached) {
+      res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
       res.json(cached);
       return;
     }
@@ -227,6 +228,7 @@ router.get(
       },
     };
     setCache(cacheKey, payload, 60_000);
+    res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
     res.json(payload);
   }),
 );
@@ -237,6 +239,7 @@ router.get(
     const cacheKey = 'listings:featured';
     const cached = getCache<Record<string, unknown>>(cacheKey);
     if (cached) {
+      res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
       res.json(cached);
       return;
     }
@@ -255,6 +258,7 @@ router.get(
     const enrichedItems = await attachSellerRatings(items);
     const payload = { success: true, data: enrichedItems };
     setCache(cacheKey, payload, 60_000);
+    res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
     res.json(payload);
   }),
 );
